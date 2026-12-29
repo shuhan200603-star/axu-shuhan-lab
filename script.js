@@ -449,7 +449,9 @@ function currentSkin() {
 function updateThemeColor() {
   const isNight = document.documentElement.dataset.theme === "night";
   const palette = themeColors[currentSkin()] || themeColors.ins;
-  themeColor.content = isNight ? palette.night : palette.day;
+  const room = document.getElementById("chat");
+  const inTalk = document.documentElement.classList.contains("in-talk");
+  themeColor.content = (inTalk && getComputedStyle(room).getPropertyValue("--bar").trim()) || (isNight ? palette.night : palette.day);
 }
 
 function applyTheme(theme) {
@@ -1701,7 +1703,6 @@ const talkFilter = talkUI("talkFilter");
 const faces = talkUI("talkFacesTray");
 const extrasPanel = talkUI("talkExtras");
 const addContent = talkUI("talkPlus");
-const sceneButton = talkUI("talkScene");
 const talkPrefix = "axu-shuhan-lab-chat-ui-";
 const talkDrafts = new Map();
 let pendingChatImages = [];
@@ -1713,7 +1714,19 @@ let talkTimer, talkSizeFrame;
 let splitReplies = localStorage.getItem(talkPrefix + "split") !== "off";
 let talkSize = Number(localStorage.getItem(talkPrefix + "size"));
 if (![16,18,20,22].includes(talkSize)) talkSize = 16;
-talk.classList.toggle("is-plain", localStorage.getItem(talkPrefix + "art") === "off");
+// 平时是素纸；远山要自己打开（旧的 "art" 选择属于原来的整幅山水，不沿用）
+talk.classList.toggle("is-plain", localStorage.getItem(talkPrefix + "hills") !== "on");
+
+// 花瓣：大花轻摇，小花瓣慢慢落。样子和颜色都在 night-talk.css 里
+{
+  const petal = '<ellipse cx="50" cy="25" rx="14" ry="22"';
+  const flower = [0,72,144,216,288].map(r => `${petal} transform="rotate(${r} 50 50)"/>`).join("") + '<circle cx="50" cy="50" r="6"/>';
+  const flowers = [[9,11,62,0],[74,34,54,20],[-4,63,58,40],[80,82,64,8]];
+  const falling = [[42,17,28,30],[88,20,24,-40],[20,41,32,24],[58,56,26,-30],[76,60,30,20],[34,78,22,36],[64,91,34,-24],[8,30,27,34]];
+  talk.querySelector(".talk-petals").innerHTML =
+    flowers.map(([x,y,size,r],i) => `<svg class="talk-flower" viewBox="0 0 100 100" style="left:${x}%;top:${y}%;width:${size}px;height:${size}px;--r:${r}deg;animation-delay:${-i*2.7}s">${flower}</svg>`).join("") +
+    falling.map(([x,y,seconds,drift],i) => `<span style="left:${x}%;--y:${y}%;--x:${drift}px;animation-duration:${seconds}s;animation-delay:${-seconds*y/100}s"><svg viewBox="0 0 20 30" style="width:${8+i%3*2}px;animation-delay:${-i*1.3}s"><ellipse cx="10" cy="15" rx="8" ry="13"/></svg></span>`).join("");
+}
 
 function talkNote(message, duration = 4800) {
   const notice = talkUI("talkNotice");
@@ -1988,6 +2001,7 @@ choices.querySelectorAll('button').forEach(el=>el.onclick=()=>{kind=el.dataset.k
 modelFilter.oninput=()=>{presentModels();modelList.scrollTop=0;};
 modelButton.onclick=()=>{
   if(!canChangeChat()||checking)return;
+  if(talkHistory.open)talkHistory.close();
   if(!access)return accountSheet();
   closeFaces();chatInput.blur();modelFilter.value='';
   kind=pendingVoice?'audio':pendingChatImages.length?'image':'all';
@@ -2137,6 +2151,36 @@ function talkBottom() {
   chatLog.scrollTop = chatLog.scrollHeight;
   talkUI("talkLatest").hidden = true;
 }
+// 两行以上的气泡会按最大宽度撑开，右边空一块；量出最长的一行，把宽度收回来
+function fitBubbles() {
+  const bubbles = [...chatLog.querySelectorAll(".chat-msg:not([hidden])")]
+    .filter(b => !b.querySelector(".chat-msg-image,.doc-card,.chat-voice"));
+  bubbles.forEach(b => b.style.width = "");
+  const range = document.createRange();
+  const widths = bubbles.map(b => {
+    const style = getComputedStyle(b);
+    const line = Math.max(0, ...[...b.querySelectorAll("p")].map(p => {
+      range.selectNodeContents(p);
+      return range.getBoundingClientRect().width;
+    }));
+    return Math.ceil(line + parseFloat(style.paddingLeft) + parseFloat(style.paddingRight)) + 1;
+  });
+  bubbles.forEach((b,i) => { if (widths[i] < b.offsetWidth) b.style.width = widths[i] + "px"; });
+}
+// 顶栏和输入框浮在消息上面，消息区按它们的实际高度留白
+if (window.ResizeObserver) {
+  let roomWidth = 0;
+  const watch = new ResizeObserver(() => {
+    if (talk.hidden) return;
+    const pin = atLatest();
+    talk.style.setProperty("--bar-h", talk.querySelector(".talk-bar").offsetHeight + "px");
+    talk.style.setProperty("--dock-h", talk.querySelector(".talk-dock").offsetHeight + "px");
+    if (roomWidth !== chatLog.clientWidth) { roomWidth = chatLog.clientWidth; fitBubbles(); }
+    if (pin) talkBottom();
+  });
+  [talk.querySelector(".talk-bar"), talk.querySelector(".talk-dock"), chatLog].forEach(el => watch.observe(el));
+}
+document.fonts?.addEventListener?.("loadingdone", () => { if (!talk.hidden) fitBubbles(); });
 chatLog.addEventListener("scroll", () => talkUI("talkLatest").hidden = atLatest(), {passive:true});
 talkUI("talkLatest").onclick = talkBottom;
 function setTalkViewport() {
@@ -2158,6 +2202,7 @@ function setTalkViewport() {
 function enterTalk(visible) {
   if (visible && !document.documentElement.classList.contains("in-talk")) showChatHint();
   document.documentElement.classList.toggle("in-talk", visible);
+  updateThemeColor();
   if (visible) {
     setTalkViewport();
     if(!checking && access && localStorage.getItem(talkPrefix+"model")) loadModelCatalog();
@@ -2204,8 +2249,6 @@ function talkSettingsState() {
   talk.querySelectorAll("[data-size]").forEach(b => b.setAttribute("aria-pressed", Number(b.dataset.size) === talkSize));
   const plain = talk.classList.contains("is-plain");
   talkUI("talkArt").setAttribute("aria-checked", !plain);
-  sceneButton.title = plain ? "切换到山水模式" : "切换到简洁模式";
-  sceneButton.setAttribute("aria-label",sceneButton.title);
   talkUI("talkSplit").setAttribute("aria-checked", splitReplies);
   talkUI("talkNight").setAttribute("aria-checked", document.documentElement.dataset.theme === "night");
 }
@@ -2218,13 +2261,12 @@ function settingsSheet() {
 }
 talkUI("chatAppearance").onclick = settingsSheet;
 talkUI("talkMore").onclick = settingsSheet;
-sceneButton.onclick = () => { closeFaces(); talkUI("talkArt").click(); };
 talkUI("chatHome").onclick = () => showView("home");
 talkUI("talkSettings").onclick = () => { talkOptions.close(); showView("settings"); };
 talkUI("talkNight").onclick = () => { themeToggle.click(); talkSettingsState(); };
 talkUI("talkArt").onclick = () => {
   const plain = talk.classList.toggle("is-plain");
-  talkPref("art", plain ? "off" : "on");
+  talkPref("hills", plain ? "off" : "on");
   talkSettingsState();
 };
 talkUI("talkSplit").onclick = () => {
@@ -2239,6 +2281,7 @@ talk.querySelectorAll("[data-size]").forEach(b => b.onclick = () => {
   talkPref("size", talkSize);
   talkSettingsState();
   resizeMessage();
+  fitBubbles();
   if (pin) talkBottom();
 });
 talk.querySelectorAll("dialog").forEach(d => {
@@ -2491,11 +2534,13 @@ function renderChat(animateLast = false) {
           if (!bubble.isConnected) return;
           const follow = atLatest();
           bubble.hidden = false;
+          fitBubbles();
           if (follow) talkBottom(); else talkUI("talkLatest").hidden = false;
         }, j * (parts.length > 4 ? 265 : 480));
       }
     });
   });
+  fitBubbles();
   if (pin) talkBottom(); else { chatLog.scrollTop = oldTop; talkUI("talkLatest").hidden = false; }
 }
 
@@ -2618,7 +2663,7 @@ function prepareMessages(text,images,voice,hasDocuments=false){
 function chatIssue(status){
   return ({
     400:'这个模型可能不支持此格式。试试只发文字，或换个模型。',
-    401:'授权已失效。请点顶部「连接模型」重新连接。',
+    401:'授权已失效。请打开右上角菜单，点「连接模型」重新连接。',
     402:'余额或限额不足，可换回「免费自动」。',
     403:'请求未获允许，请检查账号权限和隐私设置。',
     404:'暂时没有符合要求的服务。请换个模型或检查隐私设置。',
@@ -2636,7 +2681,7 @@ async function submitTalk(event){
   const docs=pendingDocuments;
   if(!text&&!images.length&&!voice&&!docs.length){chatInput.focus();return;}
   const m=selectedModel;
-  if(images.length&&!m.image)return talkNote('点顶部换一个标有「图文」的模型就能发图片。');
+  if(images.length&&!m.image)return talkNote('在右上角菜单里换一个标有「图文」的模型就能发图片。');
   const online=localStorage.getItem(chatOnlineKey)==='1';
   const transcription=voice && !m.audio;
   const billingId=m.id+(online?':online':'');
@@ -2660,7 +2705,7 @@ async function submitTalk(event){
   resizeMessage();showAttachments();
   const mine=chatBubble('user',text,{documents:ChatDocuments.remember(docs),image:images[0],moreImages:images.slice(1),audio:voice?.audio,dur:voice?.dur});
   const typing=chatBubble('ai','正在回复…');typing.classList.add('is-typing');
-  chatLog.append(mine,typing);talkBottom();
+  chatLog.append(mine,typing);fitBubbles();talkBottom();
   try{
     let content=text;
     if(transcription){
