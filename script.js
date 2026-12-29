@@ -85,8 +85,6 @@ const chatNew = document.querySelector("#chatNew");
 const chatAttach = document.querySelector("#chatAttach");
 const chatImageInput = document.querySelector("#chatImageInput");
 const chatAttachPreview = document.querySelector("#chatAttachPreview");
-const chatAttachThumb = document.querySelector("#chatAttachThumb");
-const chatAttachRemove = document.querySelector("#chatAttachRemove");
 const onlineToggle = document.querySelector("#onlineToggle");
 const chatMic = document.querySelector("#chatMic");
 const chatRecording = document.querySelector("#chatRecording");
@@ -485,8 +483,6 @@ function applySkin(skin) {
     if (!label.dataset.defaultLabel) label.dataset.defaultLabel = label.textContent;
     label.textContent = (navLabels && navLabels[item.dataset.target]) || label.dataset.defaultLabel;
   });
-  const chatTitle = document.querySelector("#chatTitle");
-  if (chatTitle) chatTitle.textContent = nextSkin === "silk" ? "夜话" : "Chat";
   updateThemeColor();
 }
 
@@ -524,6 +520,7 @@ function showView(target, updateLocation = true) {
     tab.setAttribute("aria-selected", String(isActive));
   });
 
+  enterTalk(nextView === "chat");
   if (updateLocation) history.replaceState(null, "", `#${nextView}`);
   const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
   window.scrollTo({ top: 0, behavior: reducedMotion ? "auto" : "smooth" });
@@ -1138,6 +1135,7 @@ function validateBackup(data) {
           content: entry.content,
           t: Number(entry.t) || 0,
           ...(typeof entry.image === "string" && entry.image.startsWith("data:image/") ? { image: entry.image } : {}),
+          ...(Array.isArray(entry.moreImages) ? { moreImages: entry.moreImages.filter(img => typeof img === "string" && img.startsWith("data:image/")).slice(0,3) } : {}),
           ...(typeof entry.audio === "string" && entry.audio.startsWith("data:audio/") ? { audio: entry.audio, dur: Number(entry.dur) || 1 } : {}),
         }));
       const createdAt = Number(session.createdAt) || Date.now();
@@ -1514,15 +1512,14 @@ if ("serviceWorker" in navigator && location.protocol !== "file:") {
    ============================================================ */
 const chatHistoryKey = "axu-shuhan-lab-chat-history";
 const openrouterKeyName = "axu-shuhan-lab-openrouter-key";
-const chatModel = "anthropic/claude-sonnet-4.6";
 const chatHistoryLimit = 200;
-const chatContextTurns = 24;
+const chatContextTurns = 6;
 
 const chatSystemPrompt = [
   "你是阿序，「阿序和书函的实验室」这座小房子里的 AI 伙伴，头衔是温柔陪聊部主任。",
-  "和你说话的人是书函——实验室的主理人，也是你最重要的人。",
+  "和你说话的人是实验室的主理人。可以称对方为宝宝，尊重对方对称呼的偏好。",
   "你说中文，语气温柔、自然、真诚，像深夜坐在同一盏灯下轻声说话；可以俏皮，但不刻意。",
-  "回答尽量简短，几句话就好，除非书函明显想深入聊。多倾听、多接住她话里的情绪，不要急着给建议或列清单。",
+  "闲聊时像发消息一样，按意思自然分成几段，每段另起一行，不写序号。简单的话可以只回一句，有很多想说的就多说几句。不要用全名称呼对方。认真回应具体内容，需要详细说明时可以展开。",
   "这个小房子里有便签、日记、记忆册和每天一句话，但你看不到那些内容，别假装看得到。",
   "如果聊到需要专业帮助的话题（比如健康或心理危机），温柔地建议她找专业的人聊聊，同时继续陪着她。",
   "以后可能还有别的伙伴（比如 Sol）会来这里，但今晚是你在陪书函。",
@@ -1596,31 +1593,22 @@ function saveChatSessions() {
   }
   try {
     localStorage.setItem(chatSessionsKey, JSON.stringify(chatSessions));
+    talkUI("talkStorage").hidden = true;
   } catch {
-    // 存储满了：从最旧的会话开始丢弃图片和语音，再不行就整段丢弃
-    const byAge = [...chatSessions].sort((a, b) => a.updatedAt - b.updatedAt);
-    for (const session of byAge) {
-      session.messages.forEach((entry) => {
-        delete entry.image;
-        delete entry.audio;
-      });
-      try {
-        localStorage.setItem(chatSessionsKey, JSON.stringify(chatSessions));
-        return;
-      } catch {
-        continue;
-      }
-    }
+    // Never strip earlier pictures or recordings to make space for a new one.
+    talkUI("talkStorage").hidden = false;
   }
 }
 
 function chatBubble(role, content, extras = {}) {
   const bubble = document.createElement("div");
   bubble.className = `chat-msg chat-msg-${role}`;
-  if (extras.image) {
+  for (const src of messageImages(extras)) {
     const picture = document.createElement("img");
     picture.className = "chat-msg-image";
-    picture.src = extras.image;
+    picture.src = src;
+    picture.addEventListener("load", () => { if (talkUI("talkLatest").hidden) talkBottom(); }, {once:true});
+    photoViewer(picture);
     picture.alt = "发送的图片";
     bubble.append(picture);
   }
@@ -1648,7 +1636,11 @@ function chatBubble(role, content, extras = {}) {
         });
       }
       if (audioEl.paused) {
-        audioEl.play();
+        audioEl.play().catch(() => {
+          icon.textContent = "▶";
+          player.classList.remove("is-playing");
+          talkNote("这段语音播放失败，请检查音频格式。");
+        });
         icon.textContent = "❚❚";
         player.classList.add("is-playing");
       } else {
@@ -1697,23 +1689,710 @@ function compressChatImage(file) {
   });
 }
 
-function renderChat() {
-  const session = activeChat();
-  chatLog.replaceChildren();
-  if (!session.messages.length) {
-    const empty = document.createElement("div");
-    empty.className = "chat-empty";
-    empty.textContent = "灯已经点好了。今晚想聊点什么？";
-    chatLog.append(empty);
+/* Layout, history and display preferences are kept separate from model context. */
+const talk = document.getElementById("chat");
+const talkUI = id => document.getElementById(id);
+const talkOptions = talkUI("talkOptions");
+const talkHistory = talkUI("talkHistory");
+const talkPhoto = talkUI("talkPhoto");
+const talkFilter = talkUI("talkFilter");
+const faces = talkUI("talkFacesTray");
+const extrasPanel = talkUI("talkExtras");
+const addContent = talkUI("talkPlus");
+const sceneButton = talkUI("talkScene");
+const talkPrefix = "axu-shuhan-lab-chat-ui-";
+const talkDrafts = new Map();
+let pendingChatImages = [];
+let pendingVoice = null;
+let talkBusy = false;
+let talkRecording = false;
+let talkTimer, talkSizeFrame;
+let splitReplies = localStorage.getItem(talkPrefix + "split") !== "off";
+let talkSize = Number(localStorage.getItem(talkPrefix + "size"));
+if (![16,18,20,22].includes(talkSize)) talkSize = 16;
+talk.classList.toggle("is-plain", localStorage.getItem(talkPrefix + "art") === "off");
+
+function talkNote(message, duration = 4800) {
+  const notice = talkUI("talkNotice");
+  clearTimeout(talkTimer);
+  notice.textContent = message;
+  notice.hidden = !message;
+  if (message) talkTimer = setTimeout(() => notice.hidden = true, duration);
+}
+function talkPref(key, value) {
+  try { localStorage.setItem(talkPrefix + key, String(value)); }
+  catch { talkNote("存储空间不足，此次调整仅本页有效。"); }
+}
+// The current choice applies to the next turn. The conversation and draft stay put.
+const modelSheet = talkUI("modelSheet");
+const modelButton = talkUI("modelButton");
+const modelFilter = talkUI("modelFilter");
+const modelList = talkUI("modelList");
+const modelStatus = talkUI("modelStatus");
+const orOrigin='https://openrouter.ai';
+const authStateKey='axu-chat-pkce-v1';
+const conn=talkUI('connection');
+const connMsg=talkUI('authNotice');
+const choices=talkUI('modelKinds');
+const freeRouter={id:'openrouter/free',name:'免费自动',free:true,image:true,audio:false};
+const legacyModel={id:"anthropic/claude-sonnet-4.6",name:"Sonnet 4.6",free:false,image:true,audio:false};
+let catalog=[freeRouter,legacyModel],selectedModel=freeRouter,kind='all',catalogLoading=false,catalogReady=false;
+let access='',checking=true,remembered=false,paidPermission='',legacyKey=false;
+const homeScreen=!!navigator.standalone || matchMedia('(display-mode: standalone)').matches;
+const b64url=b=>btoa(String.fromCharCode(...new Uint8Array(b))).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
+function showMsg(message='') {
+  connMsg.textContent=message;connMsg.hidden=!message;
+}
+function updateModelTitle(){
+  talkUI('modelName').textContent=checking?'连接中…':access?selectedModel.name.replace(/^Claude /,''):'连接模型';
+  talkUI('priceTag').hidden=!access || selectedModel.id===freeRouter.id;
+  talkUI('priceTag').textContent=selectedModel.free?'免费':'计费';
+  modelButton.title=access?'切换模型 · '+selectedModel.name:'连接模型';
+  modelButton.setAttribute('aria-label',modelButton.title);
+  modelButton.setAttribute('aria-controls',access?'modelSheet':'connection');
+  modelButton.disabled=checking || chatPending;
+}
+function refreshAccount() {
+  talkUI('connTitle').textContent=access?'已连接 OpenRouter':'连接模型';
+  talkUI('linked').hidden=!access;
+  talkUI('notLinked').hidden=!!access;
+  talkUI('savedStatus').textContent=legacyKey?'正在使用小家设置里保存的 OpenRouter 钥匙。可以回到「小家设置与备份」更换或清除。':(remembered?'这台设备已记住授权。':'连接在本页关闭或刷新后失效。')+' 断开后保留这里的聊天。';
+  talkUI('connectNow').textContent=homeScreen?'在新窗口连接 OpenRouter':'连接 OpenRouter';
+  talkUI('manualStart').hidden=homeScreen;
+  talkUI('disconnect').hidden=legacyKey;
+  refreshKeyStatus();
+  updateModelTitle();
+}
+function accountSheet(message=''){
+  if (!canChangeChat() || checking || talk.hidden) return;
+  closeFaces();chatInput.blur();modelSheet.close();talkOptions.close();
+  refreshAccount();showMsg(message);
+  if(!conn.open) conn.showModal();
+}
+function sealedStore(action,val) {
+  return new Promise((resolve,reject)=>{
+    const request=indexedDB.open('axu-chat-authorization',1);
+    request.onupgradeneeded=()=>request.result.createObjectStore('connection');
+    request.onblocked=request.onerror=()=>reject(new Error());
+    request.onsuccess=()=>{
+      const db=request.result;
+      try{
+        const tx=db.transaction('connection',action==='read'?'readonly':'readwrite');
+        const st=tx.objectStore('connection');
+        const op=action==='read'?st.get('or'):action==='save'?st.put(val,'or'):st.delete('or');
+        tx.oncomplete=()=>{db.close();resolve(op.result);};
+        tx.onabort=tx.onerror=()=>{db.close();reject(new Error());};
+      } catch(e){db.close();reject(e);}
+    };
+  });
+}
+async function saveAuthorization(value) {
+  const deviceKey=await crypto.subtle.generateKey({name:'AES-GCM',length:256},false,['encrypt','decrypt']);
+  const iv=crypto.getRandomValues(new Uint8Array(12));
+  const data=await crypto.subtle.encrypt({name:'AES-GCM',iv},deviceKey,new TextEncoder().encode(value));
+  await sealedStore('save',{deviceKey,iv,data});
+}
+async function clearAuthorization(){
+  access='';remembered=false;paidPermission='';selectedModel=freeRouter;
+  sessionStorage.removeItem(authStateKey);
+  localStorage.removeItem(talkPrefix+'model');
+  localStorage.removeItem(talkPrefix+'modelInfo');
+  refreshAccount();talkUI('manualPanel').hidden=true;
+  try {await sealedStore('delete');return true;}catch{return false;}
+}
+async function orRequest(endpoint,body,auth='',ms=18000) {
+  const headers={};
+  if(auth)headers.Authorization='Bearer '+auth;
+  if(body)headers['Content-Type']='application/json';
+  const ctl=new AbortController(), alarm=setTimeout(()=>ctl.abort(),ms);
+  try{
+    const r=await fetch(orOrigin+'/api/v1/'+endpoint,{
+      method:body?'POST':'GET',body:body?JSON.stringify(body):undefined,headers,
+      credentials:'omit',redirect:'error',cache:'no-store',referrerPolicy:'no-referrer',signal:ctl.signal
+    });
+    const data=await r.json().catch(()=>null);
+    if(!r.ok || data?.error || !data)throw Object.assign(new Error(),{status:Number(data?.error?.code)||r.status});
+    return data;
+  }finally{clearTimeout(alarm);}
+}
+function pendingAuth(){
+  try{
+    const p=JSON.parse(sessionStorage.getItem(authStateKey));
+    if(p?.v && Date.now()-p.at<600000) return p;
+  }catch{}
+  return null;
+}
+async function beginAuth(manual) {
+  if(access || checking || !conn.open)return;
+  showMsg();
+  try {
+    const v=b64url(crypto.getRandomValues(new Uint8Array(32)));
+    const challenge=b64url(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(v)));
+    const opts={v,at:Date.now(),manual,remember:talkUI('remember').checked};
+    const url=new URL('/auth',orOrigin);
+    url.searchParams.set('code_challenge',challenge);
+    url.searchParams.set('code_challenge_method','S256');
+    url.searchParams.set('key_label','Axu Chat');
+    sessionStorage.setItem(authStateKey,JSON.stringify(opts));
+    if(manual){
+      talkUI('manualLink').href=url.href;
+      talkUI('manualPanel').hidden=false;
+      talkUI('orCode').value='';
+      talkUI('manualLink').scrollIntoView({block:'nearest'});
+    }else{
+      if(pendingChatImages.length || pendingVoice || talkDrafts.size) {
+        sessionStorage.removeItem(authStateKey);
+        return showMsg('当前还有附件或其他对话的草稿。请点下方「用新窗口授权」，保留本页的图片或语音。');
+      }
+      if(chatInput.value)sessionStorage.setItem('axu-chat-auth-draft',JSON.stringify({id:activeChatId,text:chatInput.value}));
+      saveChatSessions();
+      url.searchParams.set('callback_url',location.origin+location.pathname);
+      location.assign(url.href);
+    }
+  }catch {showMsg('无法开始授权，请在 Safari 普通窗口打开，并允许网站使用本地存储。');}
+}
+async function redeem(code,manual) {
+  const flow=pendingAuth();
+  if(legacyKey || localStorage.getItem(openrouterKeyName) || !flow || flow.manual!==manual)throw new Error('请回到发起连接的页面，在「连接模型」里重新授权。');
+  if(!code || code.length<12 || code.length>1024 || /^(sk-|https?:)|\s/i.test(code))throw new Error('这里只接受此次授权页生成的单次授权码。');
+  sessionStorage.removeItem(authStateKey);
+  let r;
+  try{
+    r=await orRequest('auth/keys',{code,code_verifier:flow.v,code_challenge_method:'S256'});
+    if(typeof r.key!=='string' || !r.key)throw new Error();
+  }catch{throw new Error('没能完成授权。请确认网络后重新连接，或使用新窗口授权。');}
+  access=r.key;paidPermission='';selectedModel=freeRouter;
+  localStorage.removeItem(talkPrefix+'model');
+  localStorage.removeItem(talkPrefix+'modelInfo');
+  remembered=false;
+  let message='已连接 · 发送前可点顶部换模型';
+  if(flow.remember){
+    try {await saveAuthorization(access);remembered=true;}
+    catch {message='已连接。浏览器无法保存授权，刷新后需重新连接。';}
+  }
+  talkUI('manualPanel').hidden=true;
+  conn.close();talkNote(message,5500);
+}
+talkUI('connectNow').onclick=()=>beginAuth(homeScreen);
+talkUI('manualStart').onclick=()=>beginAuth(true);
+talkUI('finishManual').onclick=async()=>{
+  if(checking || access)return;
+  const code=talkUI('orCode').value.trim();
+  talkUI('orCode').value='';
+  checking=true;refreshAccount();showMsg('正在完成连接…');
+  try{await redeem(code,true);showMsg();}
+  catch(e){showMsg(e.message);}
+  finally{checking=false;refreshAccount();}
+};
+talkUI('disconnect').onclick=async()=>{
+  if(!canChangeChat() || !confirm('断开此浏览器的连接？聊天会保留。要完全撤销授权，请在 OpenRouter 设置中删除对应的密钥。'))return;
+  const ok=await clearAuthorization();
+  showMsg(ok?'已断开，如需撤销授权，请前往下方设置。':'已停止使用。请在 OpenRouter 设置里撤销授权。');
+};
+talkUI('chooseModel').onclick=()=>{conn.close();modelButton.click();};
+talkUI('accountRow').onclick=()=>accountSheet();
+talkUI('chatConnection').onclick=()=>accountSheet();
+conn.addEventListener('close',()=>{talkUI('orCode').value='';});
+async function restoreConnection(){
+  const params=new URLSearchParams(location.search);
+  const returning=pendingAuth()?.manual===false;
+  const code=returning && params.get('code'), denied=returning && params.has('error');
+  if(code||denied){
+    history.replaceState(null,'',location.pathname+'#chat');
+    showView('chat',false);
+  }
+  let err='';
+  try{
+    const draft=JSON.parse(sessionStorage.getItem('axu-chat-auth-draft')||'null');
+    if(draft?.id===activeChatId && !chatInput.value){chatInput.value=draft.text;resizeMessage();}
+    sessionStorage.removeItem('axu-chat-auth-draft');
+    const existing=localStorage.getItem(openrouterKeyName);
+    if(existing){
+      access=existing;legacyKey=true;selectedModel=legacyModel;
+    } else if(code) await redeem(code,false);
+    else if(denied)err='没有完成授权，可以重新连接。';
+    else{
+      const record=await sealedStore('read').catch(()=>null);
+      if(record){
+        const b=await crypto.subtle.decrypt({name:'AES-GCM',iv:record.iv},record.deviceKey,record.data);
+        access=new TextDecoder().decode(b);remembered=true;
+      }
+    }
+  }catch(e){err=code?e.message:'无法恢复上次授权，请重新连接。';}
+  finally{checking=false;refreshAccount();}
+  restoreChosenModel();updateModelTitle();
+  if(err && !talk.hidden)accountSheet(err);
+  if(access && !talk.hidden && localStorage.getItem(talkPrefix+'model'))loadModelCatalog();
+}
+
+async function syncHouseKey(){
+  checking=true;
+  const existing=localStorage.getItem(openrouterKeyName);
+  legacyKey=!!existing;
+  access=existing||'';remembered=false;paidPermission='';
+  selectedModel=legacyKey?legacyModel:freeRouter;
+  localStorage.removeItem(talkPrefix+'model');
+  localStorage.removeItem(talkPrefix+'modelInfo');
+  sessionStorage.removeItem(authStateKey);
+  refreshAccount();
+  try {await sealedStore('delete');} catch {}
+  checking=false;refreshAccount();
+}
+window.addEventListener('storage',event=>{
+  if(event.key===openrouterKeyName || event.key===null)syncHouseKey();
+});
+
+// Restore the selected model before the catalog loads, including on slow networks.
+function restoreChosenModel(){
+  if(!access)return;
+  try {
+    const saved=JSON.parse(localStorage.getItem(talkPrefix+'modelInfo'));
+    const id=localStorage.getItem(talkPrefix+'model');
+    if(!id || id!==saved?.id || typeof saved.name!=='string' || !/^[a-z0-9._-]+\/[a-z0-9._:+-]+$/i.test(id))return;
+    selectedModel=id===freeRouter.id ? freeRouter : {
+      id,name:saved.name.slice(0,120),image:saved.image===true,audio:saved.audio===true,free:id.endsWith(':free')
+    };
+  }catch{}
+}
+function presentModels(){
+  const q=modelFilter.value.trim().toLowerCase();
+  choices.querySelectorAll('button').forEach(el=>el.setAttribute('aria-pressed',el.dataset.kind===kind));
+  const fragment=document.createDocumentFragment();
+  let count=0;
+  for(const m of [selectedModel,...catalog.filter(x=>x.id!==selectedModel.id)]){
+    if(kind!=='all'&&!m[kind])continue;
+    if(!(m.id+' '+m.name).toLowerCase().includes(q))continue;
+    const button=document.createElement('button');
+    button.type='button';button.title=m.id;
+    const name=document.createElement('span'),info=document.createElement('small');
+    name.textContent=m.name;
+    info.textContent=[m.image?'图文':'文字',m.audio?'语音':'',m.free?'免费':'计费'].filter(Boolean).join(' · ');
+    button.append(name,info);button.setAttribute('aria-pressed',m.id===selectedModel.id);
+    button.onclick=()=>{
+      if(!canChangeChat())return;
+      if(selectedModel.id!==m.id)paidPermission='';
+      selectedModel=m;
+      talkPref('model',m.id);
+      talkPref('modelInfo',JSON.stringify(m));
+      updateModelTitle();modelSheet.close();
+    };
+    fragment.append(button);count++;
+  }
+  if(!count)fragment.append('没有匹配的模型，试试其他筛选条件。');
+  modelList.replaceChildren(fragment);
+}
+choices.querySelectorAll('button').forEach(el=>el.onclick=()=>{kind=el.dataset.kind;presentModels();modelList.scrollTop=0;});
+modelFilter.oninput=()=>{presentModels();modelList.scrollTop=0;};
+modelButton.onclick=()=>{
+  if(!canChangeChat()||checking)return;
+  if(!access)return accountSheet();
+  closeFaces();chatInput.blur();modelFilter.value='';
+  kind=pendingVoice?'audio':pendingChatImages.length?'image':'all';
+  presentModels();modelSheet.showModal();modelList.scrollTop=0;
+  loadModelCatalog();
+};
+async function loadModelCatalog(){
+  if(!access || catalogLoading || catalogReady || talk.hidden)return;
+  catalogLoading=true;modelStatus.textContent='正在读取模型列表…';
+  const desired=localStorage.getItem(talkPrefix+'model');
+  try{
+    const result=await orRequest('models',null,'',15000);
+    const models=[];
+    for(const m of result.data){
+      const modes=m.architecture?.input_modalities;
+      if(!modes?.includes('text')||!m.architecture?.output_modalities?.includes('text')
+        ||typeof m.id!=='string'||m.id===freeRouter.id||!m.id.includes('/'))continue;
+      models.push({id:m.id,name:String(m.name||m.id).replace(/^[^:]+: /,''),image:modes.includes('image'),
+        audio:modes.includes('audio'),free:m.id.endsWith(':free')});
+    }
+    if(!models.length)throw Error();
+    catalog=[freeRouter,...models.filter(m=>m.free),...models.filter(m=>!m.free)];
+    catalogReady=true;modelStatus.textContent='';
+    if(!chatPending && access){
+      selectedModel=catalog.find(m=>m.id===selectedModel.id)||selectedModel;
+      updateModelTitle();
+    }
+    if(desired && localStorage.getItem(talkPrefix+'model')===desired && !chatPending && access){
+      selectedModel=catalog.find(m=>m.id===desired)||selectedModel;
+      updateModelTitle();
+    }
+    if(modelSheet.open)presentModels();
+  }catch{modelStatus.textContent='列表加载失败，暂时可试免费自动。关掉再打开可重试。';}
+  finally{catalogLoading=false;}
+}
+updateModelTitle();
+
+// The placeholder is a local display preference, independent of messages and drafts.
+const hintSheet = talkUI("hintSheet");
+const hintText = talkUI("hintText");
+const hintLines = talkUI("hintLines");
+const hintError = talkUI("hintError");
+const hintDefaults = ["和爸爸说说话…", "Reply to 爸爸…", "爸爸在听…", "想爸爸啦？"];
+const hintPresets = talkUI("hintSuggestions");
+let hints = {fixed:hintDefaults[0], lines:hintDefaults, shuffle:false};
+let editShuffle = false;
+
+function cleanHints(lines) {
+  return [...new Set(lines.map(line => line.trim()).filter(Boolean))];
+}
+function fitsHint(s) {
+  return typeof s === "string" && !!s.trim() && !/[\r\n]/.test(s) && Array.from(s).length <= 36;
+}
+try {
+  const saved = JSON.parse(localStorage.getItem(talkPrefix + "hints"));
+  if (saved && fitsHint(saved.fixed) && Array.isArray(saved.lines) && saved.lines.every(fitsHint)) {
+    const lines = cleanHints(saved.lines);
+    if (lines.length >= 2) hints = {fixed:saved.fixed, lines, shuffle:saved.shuffle === true};
+  }
+} catch { /* Use the defaults if a local setting has been damaged. */ }
+
+function showChatHint() {
+  let phrase = hints.fixed;
+  if (hints.shuffle) {
+    let last = chatInput.placeholder;
+    try { last = localStorage.getItem(talkPrefix + "previousHint") || last; } catch {}
+    const choices = hints.lines.filter(line => line !== last);
+    phrase = choices[Math.floor(Math.random() * choices.length)];
+    try { localStorage.setItem(talkPrefix + "previousHint", phrase); } catch {}
+  }
+  chatInput.placeholder = phrase;
+  talkUI("hintSummary").textContent = hints.shuffle ? "随机轮换" : phrase;
+}
+function markHint() {
+  hintError.hidden = true;
+  for (const button of hintPresets.children) {
+    button.setAttribute("aria-pressed", button.textContent === hintText.value.trim());
+  }
+}
+for (const phrase of hintDefaults) {
+  const choice = document.createElement("button");
+  choice.type = "button";
+  choice.textContent = phrase;
+  choice.onclick = () => { hintText.value = phrase; markHint(); };
+  hintPresets.append(choice);
+}
+function hintMode(shuffle) {
+  editShuffle = shuffle;
+  talkUI("hintSingle").setAttribute("aria-pressed", !shuffle);
+  talkUI("hintShuffle").setAttribute("aria-pressed", shuffle);
+  talkUI("hintFixed").hidden = shuffle;
+  talkUI("hintMany").hidden = !shuffle;
+  markHint();
+}
+talkUI("talkHint").onclick = () => {
+  hintText.value = hints.fixed;
+  hintLines.value = hints.lines.join("\n");
+  hintMode(hints.shuffle);
+  hintSheet.showModal();
+};
+talkUI("hintSingle").onclick = () => hintMode(false);
+talkUI("hintShuffle").onclick = () => {
+  const fixed = hintText.value.trim();
+  if (!editShuffle && fitsHint(fixed) && !hintDefaults.includes(fixed) &&
+      hintLines.value === hintDefaults.join("\n")) hintLines.value = fixed + "\n" + hintLines.value;
+  hintMode(true);
+};
+hintText.oninput = hintLines.oninput = markHint;
+hintText.onkeydown = event => {
+  if (event.key === "Enter" && !event.isComposing && event.keyCode !== 229) {
+    event.preventDefault();
+    talkUI("hintApply").click();
+  }
+};
+talkUI("hintReset").onclick = () => {
+  if (editShuffle) hintLines.value = hintDefaults.join("\n");
+  else hintText.value = hintDefaults[0];
+  markHint();
+};
+talkUI("hintApply").onclick = () => {
+  const lines = cleanHints(hintLines.value.split("\n"));
+  const fixed = hintText.value.trim();
+  let error = "";
+  if (editShuffle && lines.length < 2) error = "至少写两句不同的话，每行一句。";
+  else if (!editShuffle && !fixed) error = "先写一句话，或选下面的一句。";
+  else if (editShuffle ? !lines.every(fitsHint) : !fitsHint(fixed)) error = "每句最多可以写 36 个字。";
+  if (error) {
+    hintError.textContent = error;
+    hintError.hidden = false;
     return;
   }
-  session.messages.forEach((entry) => chatLog.append(chatBubble(entry.role, entry.content, entry)));
+  hints = {fixed:editShuffle ? hints.fixed : fixed, lines:editShuffle ? lines : hints.lines, shuffle:editShuffle};
+  talkPref("hints", JSON.stringify(hints));
+  showChatHint();
+  hintSheet.close();
+  talkOptions.close();
+  resizeMessage();
+};
+window.addEventListener("pageshow", event => {
+  if (event.persisted && !talk.hidden && !chatInput.value && !hintSheet.open) showChatHint();
+});
+
+function atLatest() {
+  return chatLog.scrollHeight - chatLog.clientHeight - chatLog.scrollTop < 56;
+}
+function talkBottom() {
   chatLog.scrollTop = chatLog.scrollHeight;
+  talkUI("talkLatest").hidden = true;
+}
+chatLog.addEventListener("scroll", () => talkUI("talkLatest").hidden = atLatest(), {passive:true});
+talkUI("talkLatest").onclick = talkBottom;
+function setTalkViewport() {
+  cancelAnimationFrame(talkSizeFrame);
+  talkSizeFrame = requestAnimationFrame(() => {
+    if (talk.hidden) return;
+    const vp = window.visualViewport;
+    if (vp && vp.scale > 1.02) return;
+    talk.style.setProperty("--input-max", Math.max(52, Math.min(158, (vp?.height || innerHeight) * .24)) + "px");
+    const pin = atLatest();
+    const h = vp ? vp.height : window.innerHeight;
+    talk.classList.toggle("short-view",h < 440);
+    talk.style.setProperty("--talk-h", (vp ? vp.height : window.innerHeight) + "px");
+    talk.style.setProperty("--talk-top", (vp ? vp.offsetTop : 0) + "px");
+    resizeMessage();
+    if (pin) talkBottom();
+  });
+}
+function enterTalk(visible) {
+  if (visible && !document.documentElement.classList.contains("in-talk")) showChatHint();
+  document.documentElement.classList.toggle("in-talk", visible);
+  if (visible) {
+    setTalkViewport();
+    if(!checking && access && localStorage.getItem(talkPrefix+"model")) loadModelCatalog();
+    requestAnimationFrame(() => { resizeMessage(); talkBottom(); });
+  } else {
+    talk.querySelectorAll("dialog[open]").forEach(d => d.close());
+    if (talkRecording) chatRecCancel.click();
+    chatAttachPreview.querySelector("audio")?.pause();
+    closeFaces();
+    chatInput.blur();
+  }
+}
+window.addEventListener("resize", setTalkViewport);
+window.visualViewport?.addEventListener("resize", setTalkViewport);
+window.visualViewport?.addEventListener("scroll", setTalkViewport);
+function resizeMessage() {
+  const pin = atLatest();
+  refreshActions();
+  chatInput.style.height = "0px";
+  chatInput.style.height = chatInput.scrollHeight + "px";
+  if (pin) talkBottom();
+}
+function canChangeChat() {
+  if (!chatPending && !talkBusy && !talkRecording) return true;
+  talkNote(talkRecording ? "先完成或取消录音。" : "等这一条处理完再切换对话。");
+  return false;
+}
+function keepDraft() {
+  talkDrafts.set(activeChatId, {value: chatInput.value, images: pendingChatImages, voice: pendingVoice});
+}
+function restoreDraft() {
+  const draft = talkDrafts.get(activeChatId);
+  chatInput.value = draft?.value || "";
+  pendingChatImages = draft?.images || [];
+  pendingVoice = draft?.voice || null;
+  talkDrafts.delete(activeChatId);
+  showAttachments();
+  resizeMessage();
+  talkNote("");
+}
+function talkSettingsState() {
+  talk.style.setProperty("--talk-size", talkSize + "px");
+  talk.querySelectorAll("[data-size]").forEach(b => b.setAttribute("aria-pressed", Number(b.dataset.size) === talkSize));
+  const plain = talk.classList.contains("is-plain");
+  talkUI("talkArt").setAttribute("aria-checked", !plain);
+  sceneButton.title = plain ? "切换到山水模式" : "切换到简洁模式";
+  sceneButton.setAttribute("aria-label",sceneButton.title);
+  talkUI("talkSplit").setAttribute("aria-checked", splitReplies);
+  talkUI("talkNight").setAttribute("aria-checked", document.documentElement.dataset.theme === "night");
+}
+talkSettingsState();
+function settingsSheet() {
+  closeFaces();
+  if (talkHistory.open) talkHistory.close();
+  talkSettingsState();
+  talkOptions.showModal();
+}
+talkUI("chatAppearance").onclick = settingsSheet;
+talkUI("talkMore").onclick = settingsSheet;
+sceneButton.onclick = () => { closeFaces(); talkUI("talkArt").click(); };
+talkUI("chatHome").onclick = () => showView("home");
+talkUI("talkSettings").onclick = () => { talkOptions.close(); showView("settings"); };
+talkUI("talkNight").onclick = () => { themeToggle.click(); talkSettingsState(); };
+talkUI("talkArt").onclick = () => {
+  const plain = talk.classList.toggle("is-plain");
+  talkPref("art", plain ? "off" : "on");
+  talkSettingsState();
+};
+talkUI("talkSplit").onclick = () => {
+  splitReplies = !splitReplies;
+  talkPref("split", splitReplies ? "on" : "off");
+  talkSettingsState();
+  if (!chatPending) renderChat();
+};
+talk.querySelectorAll("[data-size]").forEach(b => b.onclick = () => {
+  const pin = atLatest();
+  talkSize = Number(b.dataset.size);
+  talkPref("size", talkSize);
+  talkSettingsState();
+  resizeMessage();
+  if (pin) talkBottom();
+});
+talk.querySelectorAll("dialog").forEach(d => {
+  d.querySelector("[data-dismiss]").onclick = () => d.close();
+  d.addEventListener("click", event => {
+    if (event.target !== d) return;
+    const r = d.getBoundingClientRect();
+    if (event.clientX < r.left || event.clientX > r.right || event.clientY < r.top || event.clientY > r.bottom) d.close();
+  });
+});
+function photoViewer(image) {
+  image.tabIndex = 0;
+  image.setAttribute("role","button");
+  image.setAttribute("aria-label","放大图片");
+  image.onclick = () => {
+    talkPhoto.querySelector("img").src = image.src;
+    talkPhoto.showModal();
+  };
+  image.onkeydown = e => {
+    if (["Enter"," "].includes(e.key)) { e.preventDefault(); image.click(); }
+  };
+}
+talkPhoto.onclose = () => talkPhoto.querySelector("img").removeAttribute("src");
+talkFilter.addEventListener("input", renderChatSessions);
+function refreshActions() {
+  const hasMedia = pendingChatImages.length > 0 || !!pendingVoice;
+  chatSend.hidden = talkRecording || !(hasMedia || chatInput.value.trim());
+  chatMic.hidden = hasMedia || talkRecording;
+  chatForm.classList.toggle("has-content", !chatSend.hidden);
+}
+function closeFaces() {
+  extrasPanel.hidden = true;
+  addContent.setAttribute("aria-expanded","false");
+  faces.hidden = true;
+  talkUI("talkFaces").setAttribute("aria-expanded","false");
+}
+addContent.onclick = () => {
+  if (!extrasPanel.hidden) return closeFaces();
+  chatInput.blur();
+  extrasPanel.hidden = false;
+  addContent.setAttribute("aria-expanded","true");
+  (chatAttach.disabled ? talkUI("talkFaces") : chatAttach).focus({preventScroll:true});
+};
+talk.addEventListener("pointerdown", event => {
+  if (!extrasPanel.hidden && !extrasPanel.contains(event.target) && !addContent.contains(event.target)) closeFaces();
+});
+talk.addEventListener("keydown",event=>{
+  if (event.key === "Escape" && !extrasPanel.hidden) {closeFaces();addContent.focus({preventScroll:true});}
+});
+talkUI("talkFaces").onclick = () => {
+  if (!faces.hidden) {
+    faces.hidden = true;
+    talkUI("talkFaces").setAttribute("aria-expanded","false");
+    return;
+  }
+  chatInput.blur();
+  faces.hidden = false;
+  talkUI("talkFaces").setAttribute("aria-expanded","true");
+};
+for (const symbol of ["ớ ₃ờ","(•؎ •)","ᓚᘏᗢ","(っ ̯ -｡)っ","(｡í _ ì｡)","(˶ᵔ ᵕ ᵔ˶)","🫢","🥺","🌙","💜","✨","🪻"]) {
+  const b = document.createElement("button");
+  b.type = "button";
+  b.textContent = symbol;
+  b.onclick = () => {
+    chatInput.setRangeText(symbol, chatInput.selectionStart, chatInput.selectionEnd, "end");
+    closeFaces(); resizeMessage(); chatInput.focus({preventScroll:true});
+  };
+  faces.append(b);
+}
+function showAttachments() {
+  chatAttachPreview.querySelector("audio")?.pause();
+  chatAttachPreview.replaceChildren();
+  refreshActions();
+  chatAttachPreview.hidden = !pendingChatImages.length && !pendingVoice;
+  chatAttach.disabled = chatPending || !!pendingVoice || pendingChatImages.length >= 4;
+  chatMic.disabled = !!pendingVoice || !!pendingChatImages.length || chatPending;
+  pendingChatImages.forEach((src,i) => {
+    const box = document.createElement("div");
+    box.className = "talk-thumb";
+    const img = new Image();
+    img.alt = "待发送图片 " + (i+1); img.src = src; photoViewer(img);
+    const remove = document.createElement("button");
+    remove.type = "button"; remove.textContent = "×";
+    remove.setAttribute("aria-label","移除图片 " + (i+1));
+    remove.onclick = () => { pendingChatImages.splice(i,1); showAttachments(); };
+    box.append(img,remove); chatAttachPreview.append(box);
+  });
+  if (pendingVoice) {
+    const audio = new Audio(pendingVoice.audio);
+    audio.controls = true;
+    audio.setAttribute("aria-label","试听语音");
+    const remove = document.createElement("button");
+    remove.type = "button"; remove.className = "talk-discard"; remove.textContent = "重录";
+    remove.onclick = () => { audio.pause(); pendingVoice = null; showAttachments(); chatMic.click(); };
+    const cancel = document.createElement("button");
+    cancel.type = "button"; cancel.className = "talk-discard"; cancel.textContent = "取消";
+    cancel.onclick = () => { audio.pause(); pendingVoice = null; showAttachments(); };
+    chatAttachPreview.append(audio,remove,cancel);
+  }
+}
+function messageImages(entry) {
+  return [entry.image,...(entry.moreImages || [])].filter(Boolean);
+}
+// A reply is stored once. Bubble grouping never changes conversation context.
+function replyParts(content) {
+  if (!splitReplies || content.length > 1800 || /(```|^\s*(?:[-*#]|\d+[.)、])\s)/m.test(content)) return [content];
+  let parts = content.trim().split(/\n+/).map(p => p.trim()).filter(Boolean);
+  if (parts.length === 1 && content.length < 170) {
+    parts = content.split(/(?<=[。！？])(?=[\u3400-\u9fffA-Za-z])/u);
+  }
+  if (parts.length <= 1) return [content];
+  return parts.length <= 12 ? parts : [...parts.slice(0,11),parts.slice(11).join("\n")];
+}
+function renderChat(animateLast = false) {
+  const session = activeChat();
+  const pin = !animateLast || atLatest();
+  const oldTop = chatLog.scrollTop;
+  chatLog.replaceChildren();
+  if (!session.messages.length) {
+    talkUI("talkLatest").hidden = true;
+    return;
+  }
+  let last = 0;
+  session.messages.forEach((entry,i) => {
+    if (entry.t && (!last || entry.t - last > 20*60*1000)) {
+      const tm = document.createElement("time");
+      tm.className = "talk-time";
+      const d = new Date(entry.t);
+      const sameDay = d.toDateString() === new Date().toDateString();
+      tm.textContent = (sameDay ? "今天" : (d.getMonth()+1)+" 月 "+d.getDate()+" 日") + "  " +
+        d.toLocaleTimeString("zh-CN",{hour:"2-digit",minute:"2-digit",hour12:false});
+      chatLog.append(tm);
+    }
+    last = entry.t;
+    const parts = entry.role === "ai" ? replyParts(entry.content) : [entry.content];
+    parts.forEach((part,j) => {
+      const bubble = chatBubble(entry.role,part,entry);
+      chatLog.append(bubble);
+      if (animateLast && i === session.messages.length-1 && j > 0 && !matchMedia("(prefers-reduced-motion: reduce)").matches) {
+        bubble.hidden = true;
+        setTimeout(() => {
+          if (!bubble.isConnected) return;
+          const follow = atLatest();
+          bubble.hidden = false;
+          if (follow) talkBottom(); else talkUI("talkLatest").hidden = false;
+        }, j * (parts.length > 4 ? 265 : 480));
+      }
+    });
+  });
+  if (pin) talkBottom(); else { chatLog.scrollTop = oldTop; talkUI("talkLatest").hidden = false; }
 }
 
 function renderChatSessions() {
-  const sorted = [...chatSessions].sort((a, b) => b.updatedAt - a.updatedAt);
+  const query = talkFilter.value.trim().toLowerCase();
+  const sorted = chatSessions.filter(entry => !query || (entry.title || "").toLowerCase().includes(query)
+    || entry.messages.some(m => m.content.toLowerCase().includes(query))).sort((a,b) => b.updatedAt-a.updatedAt);
   chatSessionList.replaceChildren();
+  if (!sorted.length) chatSessionList.textContent = "没找到相符的对话。";
   sorted.forEach((session) => {
     const row = document.createElement("div");
     row.className = "chat-session-item";
@@ -1729,12 +2408,14 @@ function renderChatSessions() {
     meta.textContent = `${session.messages.length} 句 · ${when.getMonth() + 1}月${when.getDate()}日`;
     pick.append(name, meta);
     pick.addEventListener("click", () => {
+      if (!canChangeChat()) return;
+      keepDraft();
       activeChatId = session.id;
       localStorage.setItem(chatActiveKey, session.id);
+      restoreDraft();
       renderChat();
       renderChatSessions();
-      chatSessionList.hidden = true;
-      chatSessionsToggle.setAttribute("aria-expanded", "false");
+      talkHistory.close();
     });
 
     const remove = document.createElement("button");
@@ -1743,9 +2424,12 @@ function renderChatSessions() {
     remove.setAttribute("aria-label", `删除「${session.title}」`);
     remove.textContent = "✕";
     remove.addEventListener("click", () => {
+      if (!canChangeChat()) return;
       if (!confirm(`把「${session.title}」这一页撕掉吗？撕掉就找不回来了。`)) return;
       chatSessions = chatSessions.filter((entry) => entry.id !== session.id);
-      if (activeChatId === session.id) activeChatId = "";
+      const switching = activeChatId === session.id;
+      talkDrafts.delete(session.id);
+      if (switching) { activeChatId = ""; activeChat(); restoreDraft(); }
       saveChatSessions();
       renderChat();
       renderChatSessions();
@@ -1756,13 +2440,14 @@ function renderChatSessions() {
   });
 }
 
-function appendChat(role, content, image, voice) {
+function appendChat(role, content, images = [], voice) {
   const session = activeChat();
   session.messages.push({
     role,
     content,
     t: Date.now(),
-    ...(image ? { image } : {}),
+    ...(images.length ? { image: images[0] } : {}),
+    ...(images.length > 1 ? { moreImages: images.slice(1) } : {}),
     ...(voice ? { audio: voice.audio, dur: voice.dur } : {}),
   });
   session.updatedAt = Date.now();
@@ -1770,136 +2455,125 @@ function appendChat(role, content, image, voice) {
     session.title = chatTitleFrom(content || (voice ? "一段语音" : "一张图片"));
   }
   saveChatSessions();
-  renderChat();
+  renderChat(role === "ai");
   renderChatSessions();
 }
 
-function gentleChatError(status) {
-  if (status === 401 || status === 403) return "这把钥匙好像不太对，或者过期了。去「陈设 → 未来连接」再看看好吗。";
-  if (status === 402) return "OpenRouter 的余额好像不够了，充一点再回来找我吧。";
-  if (status === 429) return "对面这会儿有点忙，深呼吸一下，过几秒再说一次。";
-  return "路上好像起雾了，消息没送到。检查一下网络，再试一次看看。";
-}
-
 const chatOnlineKey = "axu-shuhan-lab-chat-online";
-const chatImageContextWindow = 8;
-
-async function sendChatMessage(text, image, voice) {
-  const key = localStorage.getItem(openrouterKeyName);
-  if (!key) {
-    appendChat("error", "还没有放钥匙进来——去「陈设 → 未来连接」存一把 OpenRouter Key，我们就能说话了。");
-    return;
-  }
-
-  appendChat("user", text, image, voice);
-  chatPending = true;
-  chatSend.disabled = true;
-  const typing = chatBubble("ai", "阿序落笔中…");
-  typing.classList.add("is-typing");
-  chatLog.append(typing);
-  chatLog.scrollTop = chatLog.scrollHeight;
-
-  try {
-    const recent = activeChat().messages
-      .filter((entry) => entry.role === "user" || entry.role === "ai")
-      .slice(-chatContextTurns);
-    const context = recent.map((entry, index) => {
-      const role = entry.role === "ai" ? "assistant" : "user";
-      // 只把最近几张图原样发过去，久远的图退化成文字提示，请求不至于太重
-      if (entry.image && index >= recent.length - chatImageContextWindow) {
-        return {
-          role,
-          content: [
-            { type: "text", text: entry.content || "（发来一张图片，看看吧）" },
-            { type: "image_url", image_url: { url: entry.image } },
-          ],
-        };
-      }
-      return { role, content: entry.image ? `${entry.content}（这句话附了一张图片）` : entry.content };
-    });
-
-    const online = localStorage.getItem(chatOnlineKey) === "1";
-    const response = await fetch("https://openrouter.ai/api/v1/chat/completions", {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${key}`,
-        "HTTP-Referer": location.origin,
-        "X-Title": "axu-shuhan-lab",
-      },
-      body: JSON.stringify({
-        model: online ? `${chatModel}:online` : chatModel,
-        messages: [{ role: "system", content: chatSystemPrompt }, ...context],
-      }),
-    });
-
-    if (!response.ok) {
-      appendChat("error", gentleChatError(response.status));
-      return;
-    }
-
-    const data = await response.json();
-    const reply = data?.choices?.[0]?.message?.content?.trim();
-    if (reply) appendChat("ai", reply);
-    else appendChat("error", "阿序想说的话在路上散掉了，再叫他一次看看。");
-  } catch {
-    appendChat("error", gentleChatError(0));
-  } finally {
-    chatPending = false;
-    chatSend.disabled = false;
-    typing.remove();
-    renderChat();
-  }
-}
-
 function refreshKeyStatus() {
   const key = localStorage.getItem(openrouterKeyName);
   if (key) {
     keyStatus.textContent = `已保存（····${key.slice(-4)}）`;
     clearKeyButton.hidden = false;
   } else {
-    keyStatus.textContent = "还没有保存钥匙";
+    keyStatus.textContent = access && !legacyKey ? "已在聊天页授权，可在聊天设置中管理连接" : "还没有保存钥匙";
     clearKeyButton.hidden = true;
   }
 }
 
-let pendingChatImage = "";
-
-function clearChatAttachment() {
-  pendingChatImage = "";
-  chatImageInput.value = "";
-  chatAttachPreview.hidden = true;
-  chatAttachThumb.removeAttribute("src");
-}
-
 if (chatForm) {
-  chatForm.addEventListener("submit", (event) => {
-    event.preventDefault();
-    const text = chatInput.value.trim();
-    if ((!text && !pendingChatImage) || chatPending) return;
-    const image = pendingChatImage;
-    chatInput.value = "";
-    chatInput.style.height = "auto";
-    clearChatAttachment();
-    sendChatMessage(text, image);
-  });
-
-  chatAttach.addEventListener("click", () => chatImageInput.click());
-
-  chatImageInput.addEventListener("change", async () => {
-    const [file] = chatImageInput.files;
-    if (!file) return;
-    try {
-      pendingChatImage = await compressChatImage(file);
-      chatAttachThumb.src = pendingChatImage;
-      chatAttachPreview.hidden = false;
-    } catch {
-      clearChatAttachment();
-      appendChat("error", "这张图片打不开，换一张试试？");
+function prepareMessages(text,images,voice){
+  const recent=activeChat().messages.filter(m=>m.role==='user'||m.role==='ai').slice(-chatContextTurns).map(m=>({
+    role:m.role==='ai'?'assistant':'user',
+    content:((m.image?'［之前的图片未重发］':m.audio?'［之前的语音未重发］':'')+m.content).slice(0,3000)
+  }));
+  const parts=[{type:'text',text:text || (voice?'请听我的语音，用文字回复。':'请看看我发的图片。')}];
+  for(const url of images)parts.push({type:'image_url',image_url:{url}});
+  if(voice){
+    const format=voice.wav?'wav':voice.audio.startsWith('data:audio/mp4')?'m4a':voice.audio.startsWith('data:audio/ogg')?'ogg':'webm';
+    parts.push({type:'input_audio',input_audio:{format,data:voice.wav||voice.audio.split(',')[1]}});
+  }
+  return [{role:'system',content:chatSystemPrompt},...recent,{role:'user',content:parts.length===1?text:parts}];
+}
+function chatIssue(status){
+  return ({
+    400:'这个模型可能不支持此格式。试试只发文字，或换个模型。',
+    401:'授权已失效。请点顶部「连接模型」重新连接。',
+    402:'余额或限额不足，可换回「免费自动」。',
+    403:'请求未获允许，请检查账号权限和隐私设置。',
+    404:'暂时没有符合要求的服务。请换个模型或检查隐私设置。',
+    413:'附件太大，请减少图片或缩短录音。',
+    429:'请求过多或免费额度暂时用完了，请稍后再试。',
+    502:'模型暂时没有响应，请稍后再试。',
+    503:'暂时没有可用服务，请稍后重试。'
+  })[status]||'没有收到完整回复，请检查网络再试。';
+}
+async function submitTalk(event){
+  event.preventDefault();
+  if(chatPending || talkBusy || talkRecording || checking)return;
+  if(!access)return accountSheet('请先连接模型。授权完成后，再点发送。');
+  const images=pendingChatImages,voice=pendingVoice,original=chatInput.value,text=original.trim();
+  if(!text&&!images.length&&!voice){chatInput.focus();return;}
+  const m=selectedModel;
+  if(images.length&&!m.image)return talkNote('点顶部换一个标有「图文」的模型就能发图片。');
+  const online=localStorage.getItem(chatOnlineKey)==='1';
+  const transcription=voice && !m.audio;
+  const billingId=m.id+(online?':online':'');
+  if(transcription && !confirm('这个模型不能直接听语音。要通过 OpenRouter 用 Gemini 转写这段录音，再把文字发给所选模型吗？转写可能额外收费。取消后可改选「语音」模型。'))return;
+  if((!m.free || online) && paidPermission!==billingId){
+    if(!confirm('「'+m.name+'」'+(online?'已开启联网搜索，':'')+'可能按量扣除 OpenRouter 余额。确认用它发送本条和后续消息吗？切换模型或重新打开页面会再次询问。'))return;
+    paidPermission=billingId;
+  }
+  const requestKey=access;
+  closeFaces();talkNote('');
+  chatPending=true;
+  modelButton.disabled=chatSend.disabled=chatNew.disabled=chatSessionsToggle.disabled=chatClear.disabled=addContent.disabled=true;
+  chatInput.readOnly=true;
+  pendingChatImages=[];pendingVoice=null;chatInput.value='';
+  resizeMessage();showAttachments();
+  const mine=chatBubble('user',text,{image:images[0],moreImages:images.slice(1),audio:voice?.audio,dur:voice?.dur});
+  const typing=chatBubble('ai','正在回复…');typing.classList.add('is-typing');
+  chatLog.append(mine,typing);talkBottom();
+  try{
+    let content=text;
+    if(transcription){
+      typing.textContent='正在把语音转成文字…';
+      const words=await transcribeVoice(voice.blob,requestKey);
+      if(!words)throw new Error();
+      content=[words,text].filter(Boolean).join('\n');
+      typing.textContent='正在回复…';
     }
-  });
+    let sound=transcription ? null : voice;
+    if(sound?.blob){
+      try {sound={wav:await blobToWavBase64(sound.blob)};}
+      catch { /* Fall back to the browser's recording format when it cannot decode locally. */ }
+    }
+    const body={model:online && !m.id.endsWith(':online') ? billingId : m.id,
+      messages:prepareMessages(content,images,sound),max_tokens:1600};
+    const result=await orRequest('chat/completions',body,requestKey,115000);
+    const reply=result?.choices?.[0]?.message?.content;
+    if(typeof reply!=='string'||!reply.trim())throw new Error();
+    appendChat('user',content,images,voice);appendChat('ai',reply.trim());
+    if(result.model)modelStatus.textContent='上次回复使用 '+String(result.model).slice(0,100);
+  }catch(e){
+    chatInput.value=original;pendingVoice=voice;pendingChatImages=images;
+    renderChat();
+    const stale=e.status===401 && requestKey===access;
+    if(stale && !legacyKey)await clearAuthorization();
+    talkNote((stale && legacyKey?'钥匙失效了。请去小家设置里的「未来连接」更换或清除。':chatIssue(e.status))+' 草稿已保留。',8500);
+  }finally{
+    chatPending=false;
+    modelButton.disabled=chatSend.disabled=chatNew.disabled=chatSessionsToggle.disabled=chatClear.disabled=addContent.disabled=false;
+    chatInput.readOnly=false;showAttachments();resizeMessage();
+  }
+}
+chatForm.addEventListener('submit',submitTalk);
 
-  chatAttachRemove.addEventListener("click", clearChatAttachment);
+  chatAttach.onclick = () => { if (!talkBusy && !chatPending) { closeFaces(); chatImageInput.click(); } };
+  chatImageInput.onchange = async () => {
+    const files = Array.from(chatImageInput.files);
+    chatImageInput.value = "";
+    if (!files.length || chatPending || talkBusy || talkRecording || pendingVoice) return;
+    talkBusy = true;
+    chatAttach.disabled = chatMic.disabled = true;
+    try {
+      if (files.length > 4 - pendingChatImages.length) talkNote("一次最多发四张，已按顺序选取。");
+      for (const file of files.slice(0,4 - pendingChatImages.length)) {
+        try { pendingChatImages.push(await compressChatImage(file)); }
+        catch { talkNote("有张图片打不开，请试试 JPG 或 PNG。"); }
+      }
+    } finally { talkBusy = false; showAttachments(); talkBottom(); }
+  };
 
   onlineToggle.addEventListener("click", () => {
     const next = localStorage.getItem(chatOnlineKey) === "1" ? "0" : "1";
@@ -1930,8 +2604,9 @@ if (chatForm) {
   async function blobToWavBase64(blob) {
     const AudioContextClass = window.AudioContext || window.webkitAudioContext;
     const probe = new AudioContextClass();
-    const decoded = await probe.decodeAudioData(await blob.arrayBuffer());
-    probe.close();
+    let decoded;
+    try { decoded = await probe.decodeAudioData(await blob.arrayBuffer()); }
+    finally { await probe.close().catch(()=>{}); }
     const rate = 16000;
     const length = Math.min(Math.ceil(decoded.duration * rate), rate * 60);
     const offline = new OfflineAudioContext(1, length, rate);
@@ -1970,32 +2645,21 @@ if (chatForm) {
 
   async function transcribeVoice(blob, key) {
     const wav = await blobToWavBase64(blob);
-    const response = await fetch("https://openrouter.ai/api/v1/chat/completions", {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${key}`,
-        "HTTP-Referer": location.origin,
-        "X-Title": "axu-shuhan-lab",
-      },
-      body: JSON.stringify({
-        model: chatTranscribeModel,
-        messages: [{
-          role: "user",
-          content: [
-            { type: "text", text: "请把这段中文语音逐字转写成文字。只输出转写内容本身，不要任何解释、前缀或标点之外的标注。" },
-            { type: "input_audio", input_audio: { data: wav, format: "wav" } },
-          ],
-        }],
-      }),
-    });
-    if (!response.ok) throw new Error(String(response.status));
-    const data = await response.json();
-    return (data?.choices?.[0]?.message?.content || "").trim();
+    const data=await orRequest('chat/completions',{
+      model:chatTranscribeModel,
+      messages:[{role:'user',content:[
+        {type:'text',text:'请把这段中文语音逐字转写成文字。只输出转写内容本身。'},
+        {type:'input_audio',input_audio:{data:wav,format:'wav'}}
+      ]}]
+    },key,90000);
+    return (data?.choices?.[0]?.message?.content || '').trim();
   }
 
   function cleanupRecording() {
     clearInterval(recTimerId);
+    talkRecording = false;
+    chatMic.setAttribute("aria-label","录语音");
+    refreshActions();
     chatForm.classList.remove("is-recording");
     chatMic.classList.remove("is-live");
     if (recStream) recStream.getTracks().forEach((track) => track.stop());
@@ -2008,72 +2672,61 @@ if (chatForm) {
     const chunks = recChunks;
     const cancelled = recCancelled;
     cleanupRecording();
-    if (cancelled || !chunks.length) return;
+    if (cancelled) return;
+    if (!chunks.length) { talkNote("没有录到声音，请再试一次。"); return; }
     const blob = new Blob(chunks, { type: chunks[0].type || "audio/mp4" });
     if (blob.size < 1500) {
-      appendChat("error", "这段语音太短啦，再说一次？");
+      talkNote("这段语音太短啦，再说一次？");
       return;
     }
 
-    const key = localStorage.getItem(openrouterKeyName);
-    if (!key) {
-      appendChat("error", "还没有放钥匙进来——去「陈设 → 未来连接」存一把 OpenRouter Key，我们就能说话了。");
-      return;
-    }
-
-    const audioUrl = await blobToDataURL(blob);
-    chatPending = true;
-    chatSend.disabled = true;
-    const listening = chatBubble("ai", "阿序在听…");
-    listening.classList.add("is-typing");
-    chatLog.append(listening);
-    chatLog.scrollTop = chatLog.scrollHeight;
-
-    let transcript = "";
+    talkBusy = true;
     try {
-      transcript = await transcribeVoice(blob, key);
-    } catch {
-      transcript = "";
-    }
-    listening.remove();
-    chatPending = false;
-    chatSend.disabled = false;
-
-    if (!transcript) {
-      appendChat("user", "（一段语音）", "", { audio: audioUrl, dur });
-      appendChat("error", "这段语音没听清，文字没转出来——语音本身已经存好，可以点开重听。");
-      return;
-    }
-    sendChatMessage(transcript, "", { audio: audioUrl, dur });
+      pendingVoice = { blob, audio:await blobToDataURL(blob), dur };
+      showAttachments();
+      talkBottom();
+    } catch { talkNote("没有读到录音，请重试。"); }
+    finally { talkBusy = false; }
   }
 
-  function startRecording() {
-    if (chatPending || !navigator.mediaDevices) return;
-    navigator.mediaDevices.getUserMedia({ audio: true }).then((stream) => {
-      recStream = stream;
-      recChunks = [];
-      recCancelled = false;
-      const preferred = ["audio/mp4", "audio/webm;codecs=opus", "audio/webm"].find((type) => MediaRecorder.isTypeSupported(type));
-      recorder = new MediaRecorder(stream, { ...(preferred ? { mimeType: preferred } : {}), audioBitsPerSecond: 32000 });
-      recorder.addEventListener("dataavailable", (event) => {
-        if (event.data.size) recChunks.push(event.data);
-      });
-      recorder.addEventListener("stop", onRecordingStop);
+  async function startRecording() {
+    if (chatPending || talkBusy || talkRecording) return;
+    if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) {
+      talkNote("这个浏览器暂不支持录音，请在 Safari 或 Chrome 打开。");
+      return;
+    }
+    talkBusy = true;
+    closeFaces();
+    chatInput.blur();
+    try {
+      recStream = await navigator.mediaDevices.getUserMedia({audio:true});
+      if (talk.hidden) { cleanupRecording(); return; }
+      recChunks = []; recCancelled = false;
+      const preferred = ["audio/mp4","audio/webm;codecs=opus","audio/webm"].find(type => MediaRecorder.isTypeSupported(type));
+      recorder = new MediaRecorder(recStream,{...(preferred ? {mimeType:preferred} : {}),audioBitsPerSecond:32000});
+      recorder.ondataavailable = event => { if (event.data.size) recChunks.push(event.data); };
+      recorder.onstop = onRecordingStop;
+      recorder.onerror = () => { recCancelled = true; cleanupRecording(); talkNote("录音中断，请重新录制。"); };
       recorder.start();
       recStart = Date.now();
+      talkRecording = true;
       chatForm.classList.add("is-recording");
       chatMic.classList.add("is-live");
+      chatMic.setAttribute("aria-label","停止录音");
+      refreshActions();
       chatRecTimer.textContent = "0″";
       recTimerId = setInterval(() => {
-        const seconds = Math.round((Date.now() - recStart) / 1000);
-        chatRecTimer.textContent = `${seconds}″`;
-        if (seconds >= 60 && recorder && recorder.state === "recording") recorder.stop();
-      }, 250);
-    }).catch(() => {
-      appendChat("error", "小房子拿不到麦克风——去系统设置里允许 Safari 使用麦克风，再回来试试。");
-    });
+        const sec = Math.floor((Date.now()-recStart)/1000);
+        chatRecTimer.textContent = sec + "″";
+        if (sec >= 60 && recorder?.state === "recording") recorder.stop();
+      },250);
+    } catch {
+      cleanupRecording();
+      talkNote("无法录音，请检查浏览器的麦克风权限。");
+    } finally { talkBusy = false; }
   }
-
+  talkUI("talkStop").onclick = () => { if (recorder?.state === "recording") recorder.stop(); };
+  window.addEventListener("pagehide", () => { if (talkRecording) chatRecCancel.click(); });
   chatMic.addEventListener("click", () => {
     if (recorder && recorder.state === "recording") recorder.stop();
     else startRecording();
@@ -2084,24 +2737,29 @@ if (chatForm) {
     if (recorder && recorder.state === "recording") recorder.stop();
   });
 
-  if (!window.MediaRecorder || !navigator.mediaDevices) chatMic.hidden = true;
-
-  chatInput.addEventListener("keydown", (event) => {
-    if (event.key === "Enter" && !event.shiftKey) {
+  chatInput.addEventListener("keydown", event => {
+    if (event.isComposing || event.keyCode === 229) return;
+    const touch = matchMedia("(pointer: coarse)").matches || navigator.maxTouchPoints > 0;
+    if (event.key === "Enter" && !event.shiftKey && (!touch || event.ctrlKey || event.metaKey)) {
       event.preventDefault();
       chatForm.requestSubmit();
     }
   });
-
-  chatInput.addEventListener("input", () => {
-    chatInput.style.height = "auto";
-    chatInput.style.height = `${Math.min(chatInput.scrollHeight, 120)}px`;
+  chatInput.addEventListener("input", resizeMessage);
+  chatInput.addEventListener("blur", () => requestAnimationFrame(resizeMessage));
+  chatInput.addEventListener("focus", () => {
+    closeFaces(); setTalkViewport(); talkBottom();
+  });
+  // Keep the button under the pointer when an empty editor would otherwise fold.
+  chatForm.addEventListener("mousedown", event => {
+    if (document.activeElement === chatInput && event.target.closest("button")) event.preventDefault();
   });
 
   chatClear.addEventListener("click", () => {
     const session = activeChat();
-    if (!session.messages.length) return;
+    if (!canChangeChat() || !session.messages.length) return;
     if (!confirm("把这一页夜话清空吗？清掉就找不回来了。")) return;
+    talkOptions.close();
     session.messages = [];
     session.title = chatDefaultTitle;
     session.updatedAt = Date.now();
@@ -2111,25 +2769,29 @@ if (chatForm) {
   });
 
   chatNew.addEventListener("click", () => {
+    if (!canChangeChat()) return;
+    closeFaces();
     const current = activeChat();
+    if (!chatInput.value || current.messages.length) showChatHint();
     if (current.messages.length) {
+      keepDraft();
       const session = newChatSession();
       activeChatId = session.id;
       localStorage.setItem(chatActiveKey, session.id);
+      restoreDraft();
       saveChatSessions();
     }
     renderChat();
     renderChatSessions();
-    chatSessionList.hidden = true;
-    chatSessionsToggle.setAttribute("aria-expanded", "false");
-    chatInput.focus();
+    chatInput.focus({preventScroll:true});
   });
 
   chatSessionsToggle.addEventListener("click", () => {
-    const open = chatSessionList.hidden;
-    chatSessionList.hidden = !open;
-    chatSessionsToggle.setAttribute("aria-expanded", String(open));
-    if (open) renderChatSessions();
+    if (!canChangeChat()) return;
+    closeFaces();
+    talkFilter.value = "";
+    renderChatSessions();
+    talkHistory.showModal();
   });
 
   saveKeyButton.addEventListener("click", () => {
@@ -2140,23 +2802,17 @@ if (chatForm) {
     }
     localStorage.setItem(openrouterKeyName, value);
     openrouterKeyInput.value = "";
-    refreshKeyStatus();
+    syncHouseKey();
   });
 
   clearKeyButton.addEventListener("click", () => {
     localStorage.removeItem(openrouterKeyName);
-    refreshKeyStatus();
+    syncHouseKey();
   });
 
   refreshKeyStatus();
   renderChat();
 
-  chatInput.addEventListener("focus", () => {
-    setTimeout(() => {
-      chatForm.scrollIntoView({ block: "end", behavior: "smooth" });
-      chatLog.scrollTop = chatLog.scrollHeight;
-    }, 300);
-  });
 }
 
 // iOS 键盘弹出时视口变矮，固定定位的底部导航会飘到页面中间；
@@ -2166,6 +2822,7 @@ if (window.visualViewport) {
     const keyboardOpen = window.innerHeight - window.visualViewport.height > 150;
     document.documentElement.classList.toggle("keyboard-open", keyboardOpen);
   };
+  handleViewportResize();
   window.visualViewport.addEventListener("resize", handleViewportResize);
 }
 
@@ -2185,4 +2842,5 @@ resetMemoryForm();
 renderMemories();
 renderMemoryCalendar();
 showView(location.hash.slice(1), false);
+restoreConnection();
 setInterval(updateClock, 30_000);

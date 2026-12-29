@@ -2,6 +2,7 @@
 <html lang="zh-CN">
   <head>
     <meta charset="UTF-8" />
+    <meta name="referrer" content="strict-origin" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <meta
       name="description"
@@ -20,7 +21,8 @@
     <link rel="stylesheet" href="/fonts/lxgw-wenkai.css" />
     <link rel="stylesheet" href="/fonts/smiley-sans.css" />
     <link rel="stylesheet" href="styles.css" />
-    <script src="script.js" defer></script>
+    <link rel="stylesheet" href="night-talk.css?v=23" />
+    <script src="script.js?v=23" defer></script>
   </head>
   <body>
     <div class="ambient" aria-hidden="true">
@@ -349,43 +351,160 @@
         <div class="memory-list" id="memoryList" aria-live="polite"></div>
       </section>
 
-      <section class="chat-section chat-live panel app-view" id="chat" data-view="chat" hidden>
-        <div class="chat-intro">
-          <p class="eyebrow"><span></span> A QUIET PLACE FOR US</p>
-          <h2 id="chatTitle">Chat</h2>
-          <p class="chat-intro-note">阿序在这里陪你说话。以后 Sol 也可以从同一扇门进来。</p>
-        </div>
-        <div class="chat-session-bar">
-          <button id="chatNew" type="button">＋ 新对话</button>
-          <button id="chatSessionsToggle" type="button" aria-expanded="false" aria-controls="chatSessionList">往日会话</button>
-        </div>
-        <div class="chat-session-list" id="chatSessionList" hidden></div>
-        <div class="chat-log" id="chatLog" aria-live="polite"></div>
-        <div class="chat-attach-preview" id="chatAttachPreview" hidden>
-          <img id="chatAttachThumb" alt="待发送的图片" />
-          <button id="chatAttachRemove" type="button" aria-label="取消这张图片">✕</button>
-        </div>
-        <form class="chat-composer-live" id="chatForm">
-          <button class="chat-attach-button" id="chatAttach" type="button" aria-label="发一张图片">
-            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg>
+      <section class="chat-section chat-live app-view" id="chat" data-view="chat" aria-labelledby="chatTitle" hidden>
+        <header class="talk-bar">
+          <button type="button" class="ice" id="chatSessionsToggle" aria-label="菜单和往日会话" aria-haspopup="dialog" aria-controls="talkHistory" title="菜单和往日会话">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8.5h16M4 15.5h10"/></svg>
           </button>
-          <input id="chatImageInput" type="file" accept="image/*" hidden />
-          <button class="chat-attach-button chat-mic-button" id="chatMic" type="button" aria-label="录一段语音">
-            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3a3 3 0 0 1 3 3v5a3 3 0 0 1-6 0V6a3 3 0 0 1 3-3Z M5 11a7 7 0 0 0 14 0 M12 18v3" /></svg>
-          </button>
-          <div class="chat-recording" id="chatRecording">
-            <span class="chat-rec-dot" aria-hidden="true"></span>
-            <span id="chatRecTimer">0″</span>
-            <button id="chatRecCancel" type="button">取消</button>
+          <div class="talk-identity">
+            <h2 id="chatTitle">阿序</h2>
+            <button type="button" id="modelButton" aria-label="切换模型" aria-controls="modelSheet" aria-haspopup="dialog">
+              <span id="modelName"></span><small id="priceTag" hidden></small><svg viewBox="0 0 12 12" aria-hidden="true"><path d="m2 4 4 4 4-4"/></svg>
+            </button>
           </div>
-          <textarea id="chatInput" rows="1" placeholder="跟阿序说点什么…" autocomplete="off"></textarea>
-          <button class="chat-send-button" id="chatSend" type="submit" aria-label="发送">
-            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 17 17 7M9 7h8v8" /></svg>
-          </button>
-        </form>
-        <div class="chat-tools">
-          <button id="chatClear" type="button">清空这一页</button>
+          <div class="talk-group ice">
+            <button type="button" id="talkScene" aria-label="切换到简洁模式" title="切换到简洁模式">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 19 9.4 6 17 19H2Zm11.8-5.5L17 9l5 10h-5"/><circle cx="17.8" cy="4.6" r="1.8"/></svg>
+            </button>
+            <button type="button" id="chatNew" aria-label="新对话" title="新对话">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M11 4H6a3 3 0 0 0-3 3v11a3 3 0 0 0 3 3h11a3 3 0 0 0 3-3v-5M9 15l1-4L18 3a2.1 2.1 0 0 1 3 3l-8 8-4 1ZM16 5l3 3"/></svg>
+            </button>
+          </div>
+        </header>
+        <div class="talk-stage">
+          <div class="chat-log" id="chatLog" aria-label="聊天消息" role="log" aria-live="polite"></div>
+          <button id="talkLatest" type="button" hidden>回到最新</button>
         </div>
+        <div class="talk-dock">
+          <div id="talkNotice" role="status" hidden></div>
+          <div id="talkStorage" role="alert" hidden>本机存储空间不足，新内容还没保存。请先到设置导出备份。</div>
+          <div id="talkExtras" class="ice" role="group" aria-label="添加内容" hidden>
+            <div class="extra-list">
+              <button id="chatAttach" type="button" aria-label="选择图片">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3.5" width="18" height="17" rx="4"/><circle cx="9" cy="9" r="1.8"/><path d="m4 17 4-4 3 3 5-5 5 5"/></svg>照片
+              </button>
+              <button id="talkFaces" type="button" aria-expanded="false" aria-controls="talkFacesTray">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9.5"/><path d="M8 14s1.4 2.5 4 2.5 4-2.5 4-2.5M9 9v1M15 9v1"/></svg>颜文字
+              </button>
+            </div>
+            <div id="talkFacesTray" hidden></div>
+          </div>
+          <form class="chat-composer-live ice" id="chatForm">
+            <div class="chat-attach-preview" id="chatAttachPreview" hidden></div>
+            <textarea id="chatInput" rows="1" placeholder="和爸爸说说话…" aria-label="消息" enterkeyhint="enter" autocomplete="off"></textarea>
+            <div class="talk-actions">
+              <input id="chatImageInput" type="file" accept="image/*" multiple hidden />
+              <button id="talkPlus" type="button" aria-label="添加照片或颜文字" aria-expanded="false" aria-controls="talkExtras" title="添加照片或颜文字">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3.5 12h17M12 3.5v17"/></svg>
+              </button>
+              <button id="chatAppearance" type="button" aria-label="字号和聊天设置" aria-haspopup="dialog" title="字号和聊天设置">
+                <span>聊天设置</span><svg viewBox="0 0 12 12" aria-hidden="true"><path d="m2 4 4 4 4-4"/></svg>
+              </button>
+              <button id="chatMic" type="button" aria-label="录语音" title="录语音">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8.6" y="2" width="6.8" height="13.4" rx="3.4"/><path d="M4.8 11.5a7.2 7.2 0 0 0 14.4 0M12 18.7V22"/></svg>
+              </button>
+              <div class="chat-recording" id="chatRecording">
+                <button id="chatRecCancel" type="button">取消</button>
+                <span class="chat-rec-dot" aria-hidden="true"></span><span id="chatRecTimer">0″</span>
+                <button id="talkStop" type="button">完成</button>
+              </div>
+              <button class="chat-send-button" id="chatSend" type="submit" aria-label="发送" title="发送" hidden>
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20V4M5 11l7-7 7 7"/></svg>
+              </button>
+            </div>
+          </form>
+        </div>
+        <dialog id="connection" class="talk-sheet" aria-labelledby="connTitle">
+          <div class="talk-heading"><h3 id="connTitle">连接模型</h3><button type="button" data-dismiss aria-label="关闭连接">×</button></div>
+          <div id="notLinked">
+            <p class="talk-caption">用自己的 OpenRouter 账号授权，电脑关机也能聊。新连接默认选用免费模型。</p>
+            <p class="talk-caption">点发送后，OpenRouter 和模型提供商会收到本条内容及最近 6 条文字。聊天记录保存在当前浏览器，服务商按各自的隐私政策处理内容。</p>
+            <label id="rememberLine"><input type="checkbox" id="remember"> 在这台私人设备上记住授权</label>
+            <p class="talk-caption" style="font-size:14px">不勾选时，刷新或关闭此页后需要重新授权。</p>
+            <button type="button" id="connectNow" class="connectPrimary">连接 OpenRouter</button>
+            <button type="button" id="manualStart">没有自动返回？用新窗口授权</button>
+            <div id="manualPanel" hidden>
+              <p class="talk-caption">打开授权页，完成后把页面给出的单次授权码粘贴到这里。不要填写密码、短信验证码或 API 密钥。</p>
+              <a id="manualLink" target="_blank" rel="noopener noreferrer">前往 OpenRouter 授权</a>
+              <input type="password" id="orCode" autocapitalize="off" spellcheck="false" placeholder="粘贴单次授权码" aria-label="OpenRouter 单次授权码" maxlength="1024" autocomplete="off" spellcheck="false">
+              <button type="button" class="connectPrimary" id="finishManual">完成连接</button>
+            </div>
+          </div>
+          <div id="linked" hidden>
+            <p class="talk-caption" id="savedStatus"></p>
+            <button type="button" id="chooseModel" class="connectPrimary">选择模型</button>
+            <button type="button" id="disconnect">断开这台设备的连接</button>
+          </div>
+          <p id="authNotice" role="alert" hidden></p>
+          <p class="connFine">此连接独立于 ChatGPT 订阅。可在 <a href="https://openrouter.ai/settings/keys" target="_blank" rel="noopener noreferrer">OpenRouter 设置</a> 限额或撤销授权。</p>
+        </dialog>
+        <dialog id="modelSheet" class="talk-sheet" aria-labelledby="modelTitle">
+          <div class="talk-heading"><h3 id="modelTitle">选择模型</h3><button type="button" data-dismiss aria-label="关闭模型选择" autofocus>×</button></div>
+          <p class="talk-caption" id="modelNotice">换模型后，下条消息会附上最近 6 条消息的文字。联网搜索和语音转写可能额外收费。</p>
+          <button id="accountRow" class="accountRow" type="button">管理 OpenRouter 连接</button>
+          <div id="modelKinds" role="group" aria-label="筛选模型">
+            <button type="button" data-kind="all">全部</button>
+            <button type="button" data-kind="free">免费</button>
+            <button type="button" data-kind="image">图片</button>
+            <button type="button" data-kind="audio">语音</button>
+          </div>
+          <input id="modelFilter" type="search" placeholder="搜索模型" aria-label="搜索模型" autocomplete="off" />
+          <div id="modelStatus" role="status"></div>
+          <div id="modelList" role="group" aria-label="可选模型"></div>
+        </dialog>
+        <dialog id="talkHistory" class="talk-sheet" aria-labelledby="talkHistoryName">
+          <div class="talk-heading"><h3 id="talkHistoryName">往日会话</h3><button type="button" data-dismiss aria-label="关闭往日会话">×</button></div>
+          <div class="talk-shortcuts">
+            <button type="button" id="chatHome"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 10.5 12 3l9 7.5M5 9.5v10a1 1 0 0 0 1 1h4v-7h4v7h4a1 1 0 0 0 1-1v-10"/></svg>回到小家</button>
+            <button type="button" id="talkMore"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h3m5 0h8M4 17h8m5 0h3"/><circle cx="9.5" cy="7" r="2.5"/><circle cx="14.5" cy="17" r="2.5"/></svg>聊天设置</button>
+          </div>
+          <input type="search" id="talkFilter" placeholder="搜索标题或聊天内容" aria-label="搜索往日会话" autocomplete="off" />
+          <div class="chat-session-list" id="chatSessionList"></div>
+        </dialog>
+        <dialog id="talkOptions" class="talk-sheet" aria-labelledby="talkOptionsName">
+          <div class="talk-heading"><h3 id="talkOptionsName">聊天设置</h3><button type="button" data-dismiss aria-label="关闭聊天设置">×</button></div>
+          <div class="talk-label">文字大小</div>
+          <div class="talk-sizes" role="group" aria-label="文字大小">
+            <button type="button" data-size="16">16</button><button type="button" data-size="18">18</button>
+            <button type="button" data-size="20">20</button><button type="button" data-size="22">22</button>
+          </div>
+          <p class="talk-sample">风把花瓣吹到了湖面上。</p>
+          <button type="button" class="talk-option" id="talkHint" aria-haspopup="dialog" aria-controls="hintSheet">
+            <span>输入框提示语</span><span id="hintSummary"></span>
+            <svg viewBox="0 0 12 12" aria-hidden="true"><path d="m4 2 4 4-4 4"/></svg>
+          </button>
+          <button type="button" class="talk-option" role="switch" id="talkSplit">分成几条气泡回复<i></i></button>
+          <button type="button" class="talk-option" role="switch" id="talkArt">山水背景<i></i></button>
+          <button type="button" class="talk-option" role="switch" id="talkNight">夜间模式<i></i></button>
+          <button type="button" class="talk-option" id="chatConnection">管理 OpenRouter 连接</button>
+          <button type="button" class="talk-option" id="talkSettings">小家设置与备份</button>
+          <button type="button" class="talk-option" id="chatClear">清空本页对话</button>
+        </dialog>
+        <dialog id="hintSheet" class="talk-sheet" aria-labelledby="hintTitle">
+          <div class="talk-heading">
+            <h3 id="hintTitle">输入框提示语</h3>
+            <button type="button" data-dismiss aria-label="取消修改" autofocus>×</button>
+          </div>
+          <div class="hint-modes" role="group" aria-label="显示方式">
+            <button type="button" id="hintSingle" aria-controls="hintFixed">固定一句</button>
+            <button type="button" id="hintShuffle" aria-controls="hintMany">随机轮换</button>
+          </div>
+          <div id="hintFixed">
+            <label for="hintText">写一句喜欢的话，或选下面的一句</label>
+            <input type="text" id="hintText" autocomplete="off" enterkeyhint="done" placeholder="和爸爸说说话…" aria-describedby="hintError" />
+            <div id="hintSuggestions" role="group" aria-label="常用提示语"></div>
+          </div>
+          <div id="hintMany" hidden>
+            <label for="hintLines">每行写一句，进入聊天或新建对话时换一句</label>
+            <textarea id="hintLines" rows="4" spellcheck="false" autocomplete="off" aria-describedby="hintError"></textarea>
+          </div>
+          <p id="hintError" role="alert" hidden></p>
+          <div class="hint-footer">
+            <button type="button" id="hintReset">恢复默认</button>
+            <button type="button" id="hintApply">保存</button>
+          </div>
+        </dialog>
+        <dialog id="talkPhoto" aria-label="图片大图"><button data-dismiss type="button" aria-label="关闭图片">×</button><img alt="大图" /></dialog>
       </section>
 
       <section class="settings-section panel app-view" id="settings" data-view="settings" hidden>

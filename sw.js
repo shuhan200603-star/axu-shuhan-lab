@@ -1,9 +1,12 @@
-const CACHE_NAME = "axu-shuhan-lab-v19";
+const CACHE_NAME = "axu-shuhan-lab-v23";
 const APP_SHELL = [
   "./",
   "./index.html",
   "./styles.css",
-  "./script.js",
+  "./script.js?v=23",
+  "./night-talk.css?v=23",
+  "./art/lake.webp",
+  "./art/lake-tall.webp",
   "./manifest.webmanifest",
   "./fonts/noto-serif-sc.css",
   "./fonts/lxgw-wenkai.css",
@@ -24,7 +27,7 @@ self.addEventListener("activate", (event) => {
   event.waitUntil(
     caches
       .keys()
-      .then((keys) => Promise.all(keys.filter((key) => key !== CACHE_NAME).map((key) => caches.delete(key))))
+      .then((keys) => Promise.all(keys.filter((key) => key.startsWith("axu-shuhan-lab-v") && key !== CACHE_NAME).map((key) => caches.delete(key))))
       .then(() => self.clients.claim()),
   );
 });
@@ -36,9 +39,11 @@ self.addEventListener("fetch", (event) => {
   if (requestUrl.origin !== self.location.origin) return;
 
   if (event.request.mode === "navigate") {
+    if (requestUrl.search || !["/", "/index.html"].includes(requestUrl.pathname)) return;
     event.respondWith(
       fetch(event.request)
         .then((response) => {
+          if (!response.ok || response.redirected) return response;
           const copy = response.clone();
           caches.open(CACHE_NAME).then((cache) => cache.put("./index.html", copy));
           return response;
@@ -53,6 +58,7 @@ self.addEventListener("fetch", (event) => {
       (cached) =>
         cached ||
         fetch(event.request).then((response) => {
+          if (!response.ok || response.redirected) return response;
           const copy = response.clone();
           caches.open(CACHE_NAME).then((cache) => cache.put(event.request, copy));
           return response;
