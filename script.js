@@ -1136,6 +1136,7 @@ function validateBackup(data) {
           t: Number(entry.t) || 0,
           ...(typeof entry.image === "string" && entry.image.startsWith("data:image/") ? { image: entry.image } : {}),
           ...(Array.isArray(entry.moreImages) ? { moreImages: entry.moreImages.filter(img => typeof img === "string" && img.startsWith("data:image/")).slice(0,3) } : {}),
+          ...(Array.isArray(entry.documents) ? {documents:ChatDocuments.restore(entry.documents)} : {}),
           ...(typeof entry.audio === "string" && entry.audio.startsWith("data:audio/") ? { audio: entry.audio, dur: Number(entry.dur) || 1 } : {}),
         }));
       const createdAt = Number(session.createdAt) || Date.now();
@@ -1603,6 +1604,7 @@ function saveChatSessions() {
 function chatBubble(role, content, extras = {}) {
   const bubble = document.createElement("div");
   bubble.className = `chat-msg chat-msg-${role}`;
+  for (const meta of extras.documents || []) bubble.append(documentCard(meta));
   for (const src of messageImages(extras)) {
     const picture = document.createElement("img");
     picture.className = "chat-msg-image";
@@ -1654,7 +1656,7 @@ function chatBubble(role, content, extras = {}) {
   }
   // 模型喜欢用空行分段；按段落渲染，让气泡里的间距紧凑一些
   String(content || "").split(/\n{2,}/).forEach((paragraph) => {
-    if (!paragraph && (extras.image || extras.audio)) return;
+    if (!paragraph && (extras.image || extras.audio || extras.documents?.length)) return;
     const text = document.createElement("p");
     text.textContent = paragraph;
     bubble.append(text);
@@ -1704,6 +1706,7 @@ const talkPrefix = "axu-shuhan-lab-chat-ui-";
 const talkDrafts = new Map();
 let pendingChatImages = [];
 let pendingVoice = null;
+let pendingDocuments = [];
 let talkBusy = false;
 let talkRecording = false;
 let talkTimer, talkSizeFrame;
@@ -1840,7 +1843,7 @@ async function beginAuth(manual) {
       talkUI('orCode').value='';
       talkUI('manualLink').scrollIntoView({block:'nearest'});
     }else{
-      if(pendingChatImages.length || pendingVoice || talkDrafts.size) {
+      if(pendingChatImages.length || pendingVoice || pendingDocuments.length || talkDrafts.size) {
         sessionStorage.removeItem(authStateKey);
         return showMsg('当前还有附件或其他对话的草稿。请点下方「用新窗口授权」，保留本页的图片或语音。');
       }
@@ -2183,13 +2186,14 @@ function canChangeChat() {
   return false;
 }
 function keepDraft() {
-  talkDrafts.set(activeChatId, {value: chatInput.value, images: pendingChatImages, voice: pendingVoice});
+  talkDrafts.set(activeChatId, {value: chatInput.value, images: pendingChatImages, voice: pendingVoice, documents: pendingDocuments});
 }
 function restoreDraft() {
   const draft = talkDrafts.get(activeChatId);
   chatInput.value = draft?.value || "";
   pendingChatImages = draft?.images || [];
   pendingVoice = draft?.voice || null;
+  pendingDocuments = draft?.documents || [];
   talkDrafts.delete(activeChatId);
   showAttachments();
   resizeMessage();
@@ -2260,7 +2264,7 @@ function photoViewer(image) {
 talkPhoto.onclose = () => talkPhoto.querySelector("img").removeAttribute("src");
 talkFilter.addEventListener("input", renderChatSessions);
 function refreshActions() {
-  const hasMedia = pendingChatImages.length > 0 || !!pendingVoice;
+  const hasMedia = pendingChatImages.length > 0 || !!pendingVoice || pendingDocuments.length > 0;
   chatSend.hidden = talkRecording || !(hasMedia || chatInput.value.trim());
   chatMic.hidden = hasMedia || talkRecording;
   chatForm.classList.toggle("has-content", !chatSend.hidden);
@@ -2276,7 +2280,7 @@ addContent.onclick = () => {
   chatInput.blur();
   extrasPanel.hidden = false;
   addContent.setAttribute("aria-expanded","true");
-  (chatAttach.disabled ? talkUI("talkFaces") : chatAttach).focus({preventScroll:true});
+  (chatAttach.disabled ? (pendingDocuments.length ? attachDocument : talkUI("talkFaces")) : chatAttach).focus({preventScroll:true});
 };
 talk.addEventListener("pointerdown", event => {
   if (!extrasPanel.hidden && !extrasPanel.contains(event.target) && !addContent.contains(event.target)) closeFaces();
@@ -2304,13 +2308,118 @@ for (const symbol of ["ớ ₃ờ","(•؎ •)","ᓚᘏᗢ","(っ ̯ -｡)っ",
   };
   faces.append(b);
 }
+const attachDocument = talkUI("attachDocument");
+const chatFileInput = talkUI("chatFileInput");
+const documentSheet = talkUI("documentSheet");
+const documentAgain = talkUI("documentAgain");
+const documentText = talkUI("documentText");
+
+function showDocument(meta, item, draft) {
+  talkUI("documentTitle").textContent = meta.name;
+  const pdf = meta.kind === "pdf";
+  const type = meta.kind.toUpperCase();
+  talkUI("documentMeta").textContent = [type,ChatDocuments.sizeLabel(meta.size),
+    item?.text ? item.text.length.toLocaleString("zh-CN")+" 字符" : ""].filter(Boolean).join(" · ");
+  let info;
+  if (!item) info = "这里只保留了文件名和大小。需要再读原文时，请点「＋」重新选择文件。";
+  else if (pdf) info = "发送时，整份 PDF 会通过 OpenRouter 交给 Cloudflare 解析，所选模型会收到解析结果。扫描件或图表可能无法完整识别。";
+  else if (meta.kind==="docx" || meta.kind==="pptx") info = "下面是提取出的文字。发送时只附上文件名和这些文字，图片和排版不会传给模型。";
+  else info = "发送时只附上文件名和以下文字。";
+  if(item && !draft)info+=" 后续消息不会自动重发附件。";
+  talkUI("documentInfo").textContent = info;
+  documentText.textContent = item?.text || "";
+  documentText.hidden = !item?.text;
+  documentAgain.hidden = draft || !item || chatPending;
+  documentAgain.onclick = () => {
+    if(!item || draft || !canChangeChat())return;
+    documentSheet.close();
+    if(pendingVoice || pendingChatImages.length) return talkNote("请先发完或移除照片、语音，再附上文件。");
+    if(pendingDocuments.includes(item))return talkNote("文件已经在输入框里了。");
+    try {
+      ChatDocuments.checkBatch([...pendingDocuments,item]);
+      pendingDocuments.push(item);
+      showAttachments();talkBottom();
+    } catch(error) {talkNote(error.message);}
+  };
+  chatInput.blur();
+  documentSheet.showModal();
+  documentText.scrollTop=0;
+}
+documentSheet.addEventListener("close",()=>{
+  if (documentSheet.open) return;
+  documentText.textContent="";
+  documentAgain.onclick=null;
+});
+function documentCard(meta,draft=null) {
+  const card=document.createElement("button");
+  card.type="button";
+  card.className="doc-card";
+  card.setAttribute("aria-label","查看文件 · "+meta.name);
+  card.title=meta.name;
+  const icon=attachDocument.querySelector("svg").cloneNode(true);
+  const lines=document.createElement("span");
+  const label=document.createElement("strong");
+  const detail=document.createElement("small");
+  label.textContent=meta.name;
+  const mode=meta.kind==="pdf" ? "整份发送" : "只发文字";
+  detail.textContent=[meta.kind.toUpperCase(), ChatDocuments.sizeLabel(meta.size), draft?mode:""].filter(Boolean).join(" · ");
+  lines.append(label,detail);
+  card.append(icon,lines);
+  card.onclick=()=>showDocument(meta,draft || ChatDocuments.recall(meta),!!draft);
+  return card;
+}
+function draftDocument(item) {
+  const box=document.createElement("div");
+  box.className="doc-draft";
+  const remove=document.createElement("button");
+  remove.type="button";remove.className="doc-remove";remove.textContent="×";
+  remove.setAttribute("aria-label","移除文件 · "+item.meta.name);
+  remove.onclick=()=>{
+    const index=pendingDocuments.indexOf(item);
+    if(index>=0)pendingDocuments.splice(index,1);
+    showAttachments();talkNote("");
+  };
+  box.append(documentCard(item.meta,item),remove);
+  return box;
+}
+attachDocument.onclick=()=>{
+  if(!canChangeChat())return;
+  closeFaces();
+  if(pendingVoice || pendingChatImages.length)return talkNote("照片或语音请和文件分开发送。");
+  if(pendingDocuments.length>=3)return talkNote("一次最多发 3 个文件，先发送或移除一个吧。");
+  chatFileInput.click();
+};
+chatFileInput.onchange=async()=>{
+  const files=Array.from(chatFileInput.files);
+  chatFileInput.value="";
+  if(!files.length || !canChangeChat() || pendingVoice || pendingChatImages.length)return;
+  talkBusy=true;
+  addContent.disabled=chatSend.disabled=chatMic.disabled=true;
+  chatAttachPreview.inert=true;
+  talkNote("正在读文件…",0);
+  try {
+    pendingDocuments=await ChatDocuments.pick(files,pendingDocuments);
+    talkNote("");
+  } catch(error) {
+    talkNote(error.message,7200);
+  } finally {
+    talkBusy=false;addContent.disabled=chatSend.disabled=false;
+    chatAttachPreview.inert=false;
+    showAttachments();
+    chatAttachPreview.scrollLeft=chatAttachPreview.scrollWidth;
+    talkBottom();
+  }
+};
+
 function showAttachments() {
   chatAttachPreview.querySelector("audio")?.pause();
   chatAttachPreview.replaceChildren();
   refreshActions();
-  chatAttachPreview.hidden = !pendingChatImages.length && !pendingVoice;
-  chatAttach.disabled = chatPending || !!pendingVoice || pendingChatImages.length >= 4;
-  chatMic.disabled = !!pendingVoice || !!pendingChatImages.length || chatPending;
+  chatAttachPreview.hidden = !pendingChatImages.length && !pendingVoice && !pendingDocuments.length;
+  attachDocument.disabled = chatPending || !!pendingVoice || !!pendingChatImages.length;
+  for (const item of pendingDocuments) chatAttachPreview.append(draftDocument(item));
+  chatAttach.disabled = chatPending || !!pendingVoice || pendingChatImages.length >= 4 || !!pendingDocuments.length;
+  chatMic.disabled = !!pendingVoice || !!pendingChatImages.length || !!pendingDocuments.length || chatPending;
   pendingChatImages.forEach((src,i) => {
     const box = document.createElement("div");
     box.className = "talk-thumb";
@@ -2390,7 +2499,7 @@ function renderChat(animateLast = false) {
 function renderChatSessions() {
   const query = talkFilter.value.trim().toLowerCase();
   const sorted = chatSessions.filter(entry => !query || (entry.title || "").toLowerCase().includes(query)
-    || entry.messages.some(m => m.content.toLowerCase().includes(query))).sort((a,b) => b.updatedAt-a.updatedAt);
+    || entry.messages.some(m => m.content.toLowerCase().includes(query) || m.documents?.some(f=>f.name.toLowerCase().includes(query)))).sort((a,b) => b.updatedAt-a.updatedAt);
   chatSessionList.replaceChildren();
   if (!sorted.length) chatSessionList.textContent = "没找到相符的对话。";
   sorted.forEach((session) => {
@@ -2440,19 +2549,20 @@ function renderChatSessions() {
   });
 }
 
-function appendChat(role, content, images = [], voice) {
+function appendChat(role, content, images = [], voice, documents = []) {
   const session = activeChat();
   session.messages.push({
     role,
     content,
     t: Date.now(),
+    ...(documents.length ? { documents: ChatDocuments.remember(documents) } : {}),
     ...(images.length ? { image: images[0] } : {}),
     ...(images.length > 1 ? { moreImages: images.slice(1) } : {}),
     ...(voice ? { audio: voice.audio, dur: voice.dur } : {}),
   });
   session.updatedAt = Date.now();
   if (role === "user" && session.title === chatDefaultTitle) {
-    session.title = chatTitleFrom(content || (voice ? "一段语音" : "一张图片"));
+    session.title = chatTitleFrom(content || documents[0]?.meta.name || (voice ? "一段语音" : "一张图片"));
   }
   saveChatSessions();
   renderChat(role === "ai");
@@ -2475,7 +2585,7 @@ if (chatForm) {
 function prepareMessages(text,images,voice){
   const recent=activeChat().messages.filter(m=>m.role==='user'||m.role==='ai').slice(-chatContextTurns).map(m=>({
     role:m.role==='ai'?'assistant':'user',
-    content:((m.image?'［之前的图片未重发］':m.audio?'［之前的语音未重发］':'')+m.content).slice(0,3000)
+    content:((m.image?'［之前的图片未重发］':m.audio?'［之前的语音未重发］':m.documents?.length?'［之前的文件未重发］':'')+m.content).slice(0,3000)
   }));
   const parts=[{type:'text',text:text || (voice?'请听我的语音，用文字回复。':'请看看我发的图片。')}];
   for(const url of images)parts.push({type:'image_url',image_url:{url}});
@@ -2492,7 +2602,7 @@ function chatIssue(status){
     402:'余额或限额不足，可换回「免费自动」。',
     403:'请求未获允许，请检查账号权限和隐私设置。',
     404:'暂时没有符合要求的服务。请换个模型或检查隐私设置。',
-    413:'附件太大，请减少图片或缩短录音。',
+    413:'附件太大，请拆分文件、减少图片或缩短录音。',
     429:'请求过多或免费额度暂时用完了，请稍后再试。',
     502:'模型暂时没有响应，请稍后再试。',
     503:'暂时没有可用服务，请稍后重试。'
@@ -2503,14 +2613,21 @@ async function submitTalk(event){
   if(chatPending || talkBusy || talkRecording || checking)return;
   if(!access)return accountSheet('请先连接模型。授权完成后，再点发送。');
   const images=pendingChatImages,voice=pendingVoice,original=chatInput.value,text=original.trim();
-  if(!text&&!images.length&&!voice){chatInput.focus();return;}
+  const docs=pendingDocuments;
+  if(!text&&!images.length&&!voice&&!docs.length){chatInput.focus();return;}
   const m=selectedModel;
   if(images.length&&!m.image)return talkNote('点顶部换一个标有「图文」的模型就能发图片。');
   const online=localStorage.getItem(chatOnlineKey)==='1';
   const transcription=voice && !m.audio;
   const billingId=m.id+(online?':online':'');
   if(transcription && !confirm('这个模型不能直接听语音。要通过 OpenRouter 用 Gemini 转写这段录音，再把文字发给所选模型吗？转写可能额外收费。取消后可改选「语音」模型。'))return;
-  if((!m.free || online) && paidPermission!==billingId){
+  if(docs.length){
+    const pdf=docs.some(d=>d.pdf);
+    const sharing=pdf ? 'PDF 原件会经 OpenRouter 交给 Cloudflare 解析，其他文件只发提取的文字。' : '只发送文件名和提取出的文字。';
+    const cost=(!m.free || online || pdf) ? '本次可能按用量扣除 OpenRouter 余额。' : '';
+    const notice=sharing+'OpenRouter 和模型提供商会收到内容及最近 6 条消息的文字。'+(online?'联网搜索已开启。':'')+cost+'后续消息不会自动重发文件。';
+    if(!confirm('将 '+docs.length+' 个文件发给「'+m.name+'」吗？\n\n'+notice))return;
+  } else if((!m.free || online) && paidPermission!==billingId){
     if(!confirm('「'+m.name+'」'+(online?'已开启联网搜索，':'')+'可能按量扣除 OpenRouter 余额。确认用它发送本条和后续消息吗？切换模型或重新打开页面会再次询问。'))return;
     paidPermission=billingId;
   }
@@ -2519,9 +2636,9 @@ async function submitTalk(event){
   chatPending=true;
   modelButton.disabled=chatSend.disabled=chatNew.disabled=chatSessionsToggle.disabled=chatClear.disabled=addContent.disabled=true;
   chatInput.readOnly=true;
-  pendingChatImages=[];pendingVoice=null;chatInput.value='';
+  pendingChatImages=[];pendingVoice=null;pendingDocuments=[];chatInput.value='';
   resizeMessage();showAttachments();
-  const mine=chatBubble('user',text,{image:images[0],moreImages:images.slice(1),audio:voice?.audio,dur:voice?.dur});
+  const mine=chatBubble('user',text,{documents:docs.map(d=>d.meta),image:images[0],moreImages:images.slice(1),audio:voice?.audio,dur:voice?.dur});
   const typing=chatBubble('ai','正在回复…');typing.classList.add('is-typing');
   chatLog.append(mine,typing);talkBottom();
   try{
@@ -2538,19 +2655,23 @@ async function submitTalk(event){
       try {sound={wav:await blobToWavBase64(sound.blob)};}
       catch { /* Fall back to the browser's recording format when it cannot decode locally. */ }
     }
+    const question=content || (docs.length ? "请阅读所附文件，按文件概括主要内容和关键结论。" : "");
     const body={model:online && !m.id.endsWith(':online') ? billingId : m.id,
-      messages:prepareMessages(content,images,sound),max_tokens:1600};
-    const result=await orRequest('chat/completions',body,requestKey,115000);
+      messages:prepareMessages(question,images,sound),max_tokens:1600};
+    if(docs.length)await ChatDocuments.include(body,docs);
+    const result=await orRequest('chat/completions',body,requestKey,docs.length?165000:115000);
     const reply=result?.choices?.[0]?.message?.content;
     if(typeof reply!=='string'||!reply.trim())throw new Error();
-    appendChat('user',content,images,voice);appendChat('ai',reply.trim());
+    appendChat('user',content,images,voice,docs);appendChat('ai',reply.trim());
     if(result.model)modelStatus.textContent='上次回复使用 '+String(result.model).slice(0,100);
   }catch(e){
-    chatInput.value=original;pendingVoice=voice;pendingChatImages=images;
+    chatInput.value=original;pendingVoice=voice;pendingChatImages=images;pendingDocuments=docs;
     renderChat();
     const stale=e.status===401 && requestKey===access;
     if(stale && !legacyKey)await clearAuthorization();
-    talkNote((stale && legacyKey?'钥匙失效了。请去小家设置里的「未来连接」更换或清除。':chatIssue(e.status))+' 草稿已保留。',8500);
+    if(docs.length && (e instanceof ChatDocuments.ReadIssue || [400,422].includes(e.status))){
+      talkNote(e instanceof ChatDocuments.ReadIssue ? e.message : '没有读到附件。请试试更短的文件或换一个模型。草稿已保留。',8500);
+    } else talkNote((stale && legacyKey?'钥匙失效了。请去小家设置里的「未来连接」更换或清除。':chatIssue(e.status))+' 草稿已保留。',8500);
   }finally{
     chatPending=false;
     modelButton.disabled=chatSend.disabled=chatNew.disabled=chatSessionsToggle.disabled=chatClear.disabled=addContent.disabled=false;
@@ -2563,7 +2684,7 @@ chatForm.addEventListener('submit',submitTalk);
   chatImageInput.onchange = async () => {
     const files = Array.from(chatImageInput.files);
     chatImageInput.value = "";
-    if (!files.length || chatPending || talkBusy || talkRecording || pendingVoice) return;
+    if (!files.length || chatPending || talkBusy || talkRecording || pendingVoice || pendingDocuments.length) return;
     talkBusy = true;
     chatAttach.disabled = chatMic.disabled = true;
     try {
@@ -2690,7 +2811,7 @@ chatForm.addEventListener('submit',submitTalk);
   }
 
   async function startRecording() {
-    if (chatPending || talkBusy || talkRecording) return;
+    if (chatPending || talkBusy || talkRecording || pendingDocuments.length) return;
     if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) {
       talkNote("这个浏览器暂不支持录音，请在 Safari 或 Chrome 打开。");
       return;
