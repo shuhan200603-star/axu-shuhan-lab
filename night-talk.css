@@ -156,7 +156,8 @@ html.in-talk, html.in-talk body {overflow:hidden; overscroll-behavior:none; scro
 }
 #chat .chat-msg {background:var(--his);border:0;box-shadow:0 2px 10px var(--shade)}
 #chat .chat-msg-user {background:var(--mine);box-shadow:none}
-#chat .chat-msg p {text-wrap:pretty}
+/* 别用 text-wrap:pretty：Safari 会把每行都收短，气泡右边空出一块 */
+#chat .chat-msg p {text-wrap:wrap}
 #chat #modelButton {flex:1.5;min-width:0;gap:6px}
 #chat #modelButton span {min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 #chat #modelButton small {flex:none;font-size:12px;color:var(--dim)}

@@ -1,11 +1,11 @@
-const CACHE_NAME = "axu-shuhan-lab-v27";
+const CACHE_NAME = "axu-shuhan-lab-v28";
 const APP_SHELL = [
   "./",
   "./index.html",
   "./styles.css",
   "./script.js?v=27",
   "./chat-files.js?v=24",
-  "./night-talk.css?v=27",
+  "./night-talk.css?v=28",
   "./art/lake.webp",
   "./art/lake-tall.webp",
   "./manifest.webmanifest",
