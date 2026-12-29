@@ -1501,11 +1501,41 @@ const isIOS = /iphone|ipad|ipod/i.test(navigator.userAgent);
 const isStandalone = window.matchMedia("(display-mode: standalone)").matches || navigator.standalone;
 if (isIOS && !isStandalone) installApp.hidden = false;
 
+// 改了 night-talk.css 或 script.js，就把这里、css 的 --build、index.html 的 ?v= 和 sw.js 一起加一
+const appVersion = "29";
+let newVersionReady = false;
+let typedElsewhere = false;
+document.addEventListener("input", (event) => {
+  if (!event.target.closest("#chat")) typedElsewhere = true;
+});
+// 新版备好后自己换上。正在写字、等回复，或授权只留在这一页时先不动，免得弄丢东西
+function useNewVersion() {
+  if (!newVersionReady || typedElsewhere) return;
+  if (chatPending || talkBusy || talkRecording || checking || document.querySelector("dialog[open]")) return;
+  if (chatInput.value || pendingChatImages.length || pendingVoice || pendingDocuments.length) return;
+  if ([...talkDrafts.values()].some((d) => d.value || d.images.length || d.voice || d.documents.length)) return;
+  if (access && !remembered && !legacyKey) return talkNote("小房子有新版了。方便的时候关掉重开，就会换上。");
+  newVersionReady = false;
+  location.reload();
+}
+
 if ("serviceWorker" in navigator && location.protocol !== "file:") {
   window.addEventListener("load", () => {
-    navigator.serviceWorker.register("./sw.js").catch(() => {
+    navigator.serviceWorker.register("./sw.js", { updateViaCache: "none" }).then((registration) => {
+      // 从后台切回来时也看一眼有没有新版；主屏幕图标打开的页面常常几天都不重新加载
+      document.addEventListener("visibilitychange", () => {
+        if (document.visibilityState === "visible") registration.update().catch(() => {});
+        useNewVersion();
+      });
+    }).catch(() => {
       // 页面仍可正常使用，离线能力会在下次访问时重试注册。
     });
+  });
+  const hadVersion = !!navigator.serviceWorker.controller;
+  navigator.serviceWorker.addEventListener("controllerchange", () => {
+    if (!hadVersion) return;
+    newVersionReady = true;
+    useNewVersion();
   });
 }
 
@@ -2257,6 +2287,8 @@ function talkSettingsState() {
 }
 talkSettingsState();
 function settingsSheet() {
+  const styleVersion = getComputedStyle(talk).getPropertyValue("--build").trim() || "旧";
+  talkUI("talkVersion").textContent = styleVersion === appVersion ? `小房子 · 第 ${appVersion} 版` : `程序第 ${appVersion} 版 · 样式第 ${styleVersion} 版`;
   closeFaces();
   if (talkHistory.open) talkHistory.close();
   talkSettingsState();
@@ -2741,6 +2773,7 @@ async function submitTalk(event){
     } else talkNote((stale && legacyKey?'钥匙失效了。请去小家设置里的「未来连接」更换或清除。':chatIssue(e.status))+' 草稿已保留。',8500);
   }finally{
     chatPending=false;
+    setTimeout(useNewVersion, 4000);
     modelButton.disabled=chatSend.disabled=chatNew.disabled=chatSessionsToggle.disabled=chatClear.disabled=addContent.disabled=false;
     chatInput.readOnly=false;showAttachments();resizeMessage();
   }

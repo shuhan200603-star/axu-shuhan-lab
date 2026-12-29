@@ -4,6 +4,7 @@ html.in-talk, html.in-talk body {overflow:hidden; overscroll-behavior:none; scro
 .in-talk main {width:100%;margin:0}
 /* 颜色跟着界面风格走：Ins 风白底藤紫，新中式梅子粉，复古风旧纸 */
 #chat {
+  --build:29;
   --base:#fffeff;--glow:#f7f0fa;--deep:#fcfafd;--bar:#fefcff;
   --ink:#352e3d;--dim:#6d6277;--accent:var(--violet);--accent-2:#a08cbd;
   --his:#f7f4f9;--mine:#e9e0f3;--glass:#fffefff2;--field:#fffdfed4;--veil:#fffcffec;
@@ -176,6 +177,7 @@ html.in-talk, html.in-talk body {overflow:hidden; overscroll-behavior:none; scro
 #chat .talk-sizes [aria-pressed=true] {background:var(--accent);color:var(--base)}
 #chat .talk-sample {font-size:var(--talk-size);background:var(--mine);border-radius:16px;padding:12px 16px}
 #chat .talk-option {display:flex;width:100%;justify-content:space-between;min-height:54px;border-top:1px solid var(--fine);border-radius:0}
+#chat #talkVersion {margin:10px 0 0;text-align:center;font-size:13px;color:var(--dim)}
 #chat .talk-option i {width:40px;height:24px;border-radius:25px;background:#a599aa88;padding:3px}
 #chat .talk-option i:before {content:'';display:block;background:white;width:18px;height:18px;border-radius:50%}
 #chat .talk-option[aria-checked=true] i {background:var(--accent)}

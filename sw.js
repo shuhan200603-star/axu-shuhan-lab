@@ -1,11 +1,11 @@
-const CACHE_NAME = "axu-shuhan-lab-v28";
+const CACHE_NAME = "axu-shuhan-lab-v29";
 const APP_SHELL = [
   "./",
   "./index.html",
   "./styles.css",
-  "./script.js?v=27",
+  "./script.js?v=29",
   "./chat-files.js?v=24",
-  "./night-talk.css?v=28",
+  "./night-talk.css?v=29",
   "./art/lake.webp",
   "./art/lake-tall.webp",
   "./manifest.webmanifest",
@@ -20,7 +20,7 @@ const APP_SHELL = [
 ];
 
 self.addEventListener("install", (event) => {
-  event.waitUntil(caches.open(CACHE_NAME).then((cache) => cache.addAll(APP_SHELL)));
+  event.waitUntil(caches.open(CACHE_NAME).then((cache) => cache.addAll(APP_SHELL.map((url) => new Request(url, { cache: "reload" })))));
   self.skipWaiting();
 });
 
@@ -41,8 +41,9 @@ self.addEventListener("fetch", (event) => {
 
   if (event.request.mode === "navigate") {
     if (requestUrl.search || !["/", "/index.html"].includes(requestUrl.pathname)) return;
+    // GitHub Pages 让浏览器把页面留 10 分钟；每次都去问一声有没有新的，免得刚发布时还打开旧版
     event.respondWith(
-      fetch(event.request)
+      fetch(event.request.url, { cache: "no-cache", credentials: "same-origin" })
         .then((response) => {
           if (!response.ok || response.redirected) return response;
           const copy = response.clone();
