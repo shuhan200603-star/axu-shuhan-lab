@@ -1713,7 +1713,10 @@ let talkRecording = false;
 let talkTimer, talkSizeFrame;
 let splitReplies = localStorage.getItem(talkPrefix + "split") !== "off";
 let talkSize = Number(localStorage.getItem(talkPrefix + "size"));
-if (![16,18,20,22].includes(talkSize)) talkSize = 16;
+// 16 是以前的默认字号，没有另外选大字的都换成新的 15
+if (![18,20,22].includes(talkSize)) talkSize = 15;
+const pickedSize = Number(localStorage.getItem(talkPrefix + "text-size"));
+if ([14,15,16,18,20,22].includes(pickedSize)) talkSize = pickedSize;
 // 平时是素纸；远山要自己打开（旧的 "art" 选择属于原来的整幅山水，不沿用）
 talk.classList.toggle("is-plain", localStorage.getItem(talkPrefix + "hills") !== "on");
 
@@ -2278,7 +2281,7 @@ talkUI("talkSplit").onclick = () => {
 talk.querySelectorAll("[data-size]").forEach(b => b.onclick = () => {
   const pin = atLatest();
   talkSize = Number(b.dataset.size);
-  talkPref("size", talkSize);
+  talkPref("text-size", talkSize);
   talkSettingsState();
   resizeMessage();
   fitBubbles();

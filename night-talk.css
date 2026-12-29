@@ -10,7 +10,7 @@ html.in-talk, html.in-talk body {overflow:hidden; overscroll-behavior:none; scro
   --fine:#79639a1f;--rim:#79639a26;--mist:#ffffff8c;--light:#ffffff80;
   --shade:#79639a1a;--lift:#79639a21;--petal:#b9a5d3;--petal-alpha:.42;--hills:.4;--hills-tone:none;
   --shadow:0 6px 24px var(--lift);--room-width:834px;--talk-size:18px;
-  --margin:clamp(12px,3vw,32px);--safe:env(safe-area-inset-bottom,0px);--bar-h:60px;--dock-h:80px;
+  --margin:clamp(12px,3vw,32px);--safe:env(safe-area-inset-bottom,0px);--bar-h:48px;--dock-h:56px;
   display:block;isolation:isolate;position:fixed;left:0;right:0;top:var(--talk-top,0px);
   height:100vh;height:var(--talk-h,100dvh);min-height:0;min-width:0;margin:0;
   padding:0;
@@ -138,15 +138,16 @@ html.in-talk, html.in-talk body {overflow:hidden; overscroll-behavior:none; scro
 #chat #chatAttachPreview .talk-discard {position:static;min-height:40px;min-width:50px;background:var(--fine);color:var(--ink);border-radius:22px;font:inherit}
 #talkNotice,#talkStorage {width:fit-content;max-width:100%;margin:0 auto 9px;padding:9px 15px;color:var(--ink);background:var(--base);border:1px solid var(--fine);border-radius:20px;font-size:1rem}
 /* 玻璃只给顶栏和输入框，消息从下面滑过；气泡是实的，字才清楚 */
-#chat .talk-bar {position:absolute;inset:0 0 auto;z-index:2;display:flex;align-items:center;gap:8px;padding:calc(env(safe-area-inset-top,0px) + 6px) max(8px,env(safe-area-inset-right,0px)) 6px max(8px,env(safe-area-inset-left,0px));background:var(--bar)}
+#chat .talk-bar {position:absolute;inset:0 0 auto;z-index:2;display:flex;align-items:center;gap:8px;padding:calc(env(safe-area-inset-top,0px) + 2px) max(8px,env(safe-area-inset-right,0px)) 2px max(8px,env(safe-area-inset-left,0px));background:var(--bar)}
 #chat .talk-identity {flex:1;min-width:0}
-#chatTitle {margin:0;color:var(--ink);font-size:21px;font-weight:400;line-height:1.15;letter-spacing:.06em}
-#chat .talk-identity p {margin:3px 0 0;color:var(--dim);font:600 11px/1 var(--font-en);letter-spacing:.16em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#chatTitle {margin:0;color:var(--ink);font-size:18px;font-weight:400;line-height:1.15;letter-spacing:.06em}
+#chat .talk-identity p {margin:2px 0 0;color:var(--dim);font:600 10px/1 var(--font-en);letter-spacing:.16em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 @media (max-width:340px) {#chat .talk-identity p {letter-spacing:.06em}}
-#chat #chatHome {width:46px;height:46px}
-#chat #chatHome span {display:grid;place-items:center;width:37px;height:37px;border-radius:50%;background:var(--accent);color:var(--base);box-shadow:0 4px 12px var(--lift)}
-#chat #chatHome svg {width:19px;height:19px}
+#chat #chatHome {width:44px;height:44px}
+#chat #chatHome span {display:grid;place-items:center;width:32px;height:32px;border-radius:50%;background:var(--accent);color:var(--base);box-shadow:0 4px 12px var(--lift)}
+#chat #chatHome svg {width:17px;height:17px}
 #chat .talk-group {display:flex;color:var(--dim)}
+#chat .talk-group svg {width:20px;height:20px}
 #chat .talk-stage {position:absolute;inset:0;padding:0 env(safe-area-inset-right,0px) 0 env(safe-area-inset-left,0px)}
 #chat #chatForm,#chat #talkExtras {background:var(--glass);border:0;box-shadow:0 6px 28px var(--lift)}
 @supports ((backdrop-filter:blur(1px)) or (-webkit-backdrop-filter:blur(1px))) {
@@ -169,8 +170,8 @@ html.in-talk, html.in-talk body {overflow:hidden; overscroll-behavior:none; scro
 #chat .talk-heading {display:flex;align-items:center;justify-content:space-between;margin-bottom:12px}
 #chat .talk-heading h3 {font-size:1.25rem;font-weight:600;margin:0}
 #chat [data-dismiss] {font:26px Georgia;line-height:1}
-#chat .talk-sizes {display:flex;gap:7px;margin:10px 0 14px}
-#chat .talk-sizes button {flex:1;border:1px solid var(--fine);font-family:Georgia,serif;font-size:18px;border-radius:14px}
+#chat .talk-sizes {display:flex;gap:5px;margin:10px 0 14px}
+#chat .talk-sizes button {flex:1;border:1px solid var(--fine);font-family:Georgia,serif;font-size:17px;border-radius:14px}
 #chat .talk-sizes [aria-pressed=true] {background:var(--accent);color:var(--base)}
 #chat .talk-sample {font-size:var(--talk-size);background:var(--mine);border-radius:16px;padding:12px 16px}
 #chat .talk-option {display:flex;width:100%;justify-content:space-between;min-height:54px;border-top:1px solid var(--fine);border-radius:0}
@@ -221,21 +222,23 @@ html.in-talk, html.in-talk body {overflow:hidden; overscroll-behavior:none; scro
 #chat #talkExtras {overflow-x:hidden;scrollbar-width:none}
 #chat #talkExtras::-webkit-scrollbar,#chat #chatForm::-webkit-scrollbar,#chat #talkFacesTray::-webkit-scrollbar {display:none}
 #chat #talkFacesTray {scrollbar-width:none}
-#chat #chatInput {font-size:max(17px,var(--talk-size))!important}
-#chat .chat-msg {padding:10px 17px 11px;border-radius:25px}
-#chatLog {gap:12px}
+#chat #chatInput {font-size:max(16px,var(--talk-size))!important}
+/* 紧凑一档：一屏多放几句话，单行气泡仍是整颗圆的 */
+#chat .chat-msg {padding:6px 13px 7px;border-radius:19px}
+#chatLog {gap:9px}
 #chat .chat-msg-ai + .chat-msg-ai {margin-top:-4px}
-#chat .chat-msg p {letter-spacing:normal;line-height:1.55}
+#chat .chat-msg p {letter-spacing:normal;line-height:1.5}
+#chat .chat-msg p+p {margin-top:4px}
 @media (max-width:720px) {
   #chat .chat-msg {max-width:88%}
-  #chatLog {padding:calc(var(--bar-h) + 10px) var(--margin) calc(var(--dock-h) + 14px)}
+  #chatLog {padding:calc(var(--bar-h) + 8px) var(--margin) calc(var(--dock-h) + 10px)}
   #chat .talk-time {line-height:1.35;font-size:12px}
   #chat .talk-dock {padding-bottom:calc(8px + var(--safe))}
 }
 /* The same dock opens to a full-width editor on focus. */
 @supports selector(:has(*)) {
   #chat #chatForm:not(.is-recording,.has-content):not(:has(#chatInput:focus)) {
-    display:flex;align-items:center;gap:0;padding:4px 6px;min-height:54px;border-radius:28px
+    display:flex;align-items:center;gap:0;padding:1px 5px;min-height:46px;border-radius:24px
   }
   #chat #chatForm:not(.is-recording,.has-content):not(:has(#chatInput:focus)) .talk-actions {display:contents}
   #chat #chatForm:not(.is-recording,.has-content):not(:has(#chatInput:focus)) #chatAppearance {display:none}
