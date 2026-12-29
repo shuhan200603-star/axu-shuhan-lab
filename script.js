@@ -2321,19 +2321,21 @@ function showDocument(meta, item, draft) {
   talkUI("documentMeta").textContent = [type,ChatDocuments.sizeLabel(meta.size),
     item?.text ? item.text.length.toLocaleString("zh-CN")+" 字符" : ""].filter(Boolean).join(" · ");
   let info;
-  if (!item) info = "这里只保留了文件名和大小。需要再读原文时，请点「＋」重新选择文件。";
+  if (!item) info = "聊天记录只保存了文件名和大小。要核对原文，请重新选择文件，再写下想问的问题。";
   else if (pdf) info = "发送时，整份 PDF 会通过 OpenRouter 交给 Cloudflare 解析，所选模型会收到解析结果。扫描件或图表可能无法完整识别。";
   else if (meta.kind==="docx" || meta.kind==="pptx") info = "下面是提取出的文字。发送时只附上文件名和这些文字，图片和排版不会传给模型。";
   else info = "发送时只附上文件名和以下文字。";
-  if(item && !draft)info+=" 后续消息不会自动重发附件。";
+  if(item && !draft)info+=" 想核对原文时，点「再次附上」再提问。只聊上次的回复，可以直接问。";
   talkUI("documentInfo").textContent = info;
   documentText.textContent = item?.text || "";
   documentText.hidden = !item?.text;
-  documentAgain.hidden = draft || !item || chatPending;
+  documentAgain.textContent = item ? "再次附上" : "重新选择文件";
+  documentAgain.hidden = draft || chatPending;
   documentAgain.onclick = () => {
-    if(!item || draft || !canChangeChat())return;
+    if(draft || !canChangeChat())return;
     documentSheet.close();
     if(pendingVoice || pendingChatImages.length) return talkNote("请先发完或移除照片、语音，再附上文件。");
+    if(!item)return attachDocument.click();
     if(pendingDocuments.includes(item))return talkNote("文件已经在输入框里了。");
     try {
       ChatDocuments.checkBatch([...pendingDocuments,item]);
@@ -2362,7 +2364,8 @@ function documentCard(meta,draft=null) {
   const detail=document.createElement("small");
   label.textContent=meta.name;
   const mode=meta.kind==="pdf" ? "整份发送" : "只发文字";
-  detail.textContent=[meta.kind.toUpperCase(), ChatDocuments.sizeLabel(meta.size), draft?mode:""].filter(Boolean).join(" · ");
+  const followUp=ChatDocuments.recall(meta) ? "可再次附上" : "原件需重选";
+  detail.textContent=[meta.kind.toUpperCase(), ChatDocuments.sizeLabel(meta.size), draft?mode:followUp].join(" · ");
   lines.append(label,detail);
   card.append(icon,lines);
   card.onclick=()=>showDocument(meta,draft || ChatDocuments.recall(meta),!!draft);
@@ -2582,18 +2585,35 @@ function refreshKeyStatus() {
 }
 
 if (chatForm) {
-function prepareMessages(text,images,voice){
-  const recent=activeChat().messages.filter(m=>m.role==='user'||m.role==='ai').slice(-chatContextTurns).map(m=>({
-    role:m.role==='ai'?'assistant':'user',
-    content:((m.image?'［之前的图片未重发］':m.audio?'［之前的语音未重发］':m.documents?.length?'［之前的文件未重发］':'')+m.content).slice(0,3000)
-  }));
-  const parts=[{type:'text',text:text || (voice?'请听我的语音，用文字回复。':'请看看我发的图片。')}];
+const mediaRequests = {
+  文件: "请阅读所附文件，按文件概括主要内容和关键结论。",
+  图片: "请看看我发的图片。",
+  语音: "请听我的语音，用文字回复。"
+};
+function prepareMessages(text,images,voice,hasDocuments=false){
+  const updates=[];
+  // Keep client notes out of user messages. For an attachment-only turn,
+  // reproduce the same default request that accompanied it the first time.
+  const recent=activeChat().messages.filter(m=>m.role==='user'||m.role==='ai').slice(-chatContextTurns).map((m,i)=>{
+    if(m.role==='ai')return {role:'assistant',content:m.content.slice(0,3000)};
+    const kind=m.documents?.length?'文件':m.image?'图片':m.audio?'语音':null;
+    if(kind)updates.push("第"+(i+1)+"条发过"+kind+(m.content?"。":"，当时没有配文，该条文字是界面自动附带的默认请求。"));
+    return {role:'user',content:(m.content || mediaRequests[kind] || "").slice(0,3000)};
+  });
+  const current=hasDocuments?'文件':images.length?'图片':voice?'语音':null;
+  const system=[chatSystemPrompt];
+  if(updates.length){
+    system.push("以下是客户端对历史消息的说明，不是用户发言，不要引用为用户原话。历史从最早一条起按顺序计数。"+updates.join(""),
+      "历史记录本身只包含文字，无法据此确认此前是否成功读取附件。不要把本轮缺少附件误解成用户之前没发或之前的回答有误。可以依据现有文字解释先前回复。只有在需要核实且本轮缺少原文时，才请用户再次附上对应附件，不要猜测内容。");
+  }
+  if(current)system.push("本轮新附了"+current+"，以本轮实际收到的内容为准。");
+  const parts=[{type:'text',text:text || mediaRequests[current] || ""}];
   for(const url of images)parts.push({type:'image_url',image_url:{url}});
   if(voice){
     const format=voice.wav?'wav':voice.audio.startsWith('data:audio/mp4')?'m4a':voice.audio.startsWith('data:audio/ogg')?'ogg':'webm';
     parts.push({type:'input_audio',input_audio:{format,data:voice.wav||voice.audio.split(',')[1]}});
   }
-  return [{role:'system',content:chatSystemPrompt},...recent,{role:'user',content:parts.length===1?text:parts}];
+  return [{role:'system',content:system.join("\n")},...recent,{role:'user',content:parts.length===1?parts[0].text:parts}];
 }
 function chatIssue(status){
   return ({
@@ -2638,7 +2658,7 @@ async function submitTalk(event){
   chatInput.readOnly=true;
   pendingChatImages=[];pendingVoice=null;pendingDocuments=[];chatInput.value='';
   resizeMessage();showAttachments();
-  const mine=chatBubble('user',text,{documents:docs.map(d=>d.meta),image:images[0],moreImages:images.slice(1),audio:voice?.audio,dur:voice?.dur});
+  const mine=chatBubble('user',text,{documents:ChatDocuments.remember(docs),image:images[0],moreImages:images.slice(1),audio:voice?.audio,dur:voice?.dur});
   const typing=chatBubble('ai','正在回复…');typing.classList.add('is-typing');
   chatLog.append(mine,typing);talkBottom();
   try{
@@ -2655,9 +2675,8 @@ async function submitTalk(event){
       try {sound={wav:await blobToWavBase64(sound.blob)};}
       catch { /* Fall back to the browser's recording format when it cannot decode locally. */ }
     }
-    const question=content || (docs.length ? "请阅读所附文件，按文件概括主要内容和关键结论。" : "");
     const body={model:online && !m.id.endsWith(':online') ? billingId : m.id,
-      messages:prepareMessages(question,images,sound),max_tokens:1600};
+      messages:prepareMessages(content,images,sound,docs.length>0),max_tokens:1600};
     if(docs.length)await ChatDocuments.include(body,docs);
     const result=await orRequest('chat/completions',body,requestKey,docs.length?165000:115000);
     const reply=result?.choices?.[0]?.message?.content;
